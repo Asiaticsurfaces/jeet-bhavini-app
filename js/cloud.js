@@ -231,8 +231,9 @@ async function start() {
     tMode = travel.mode; tPick = travel.pickup;
     const d = [ownArr, teamArr].map(x => x && x.driver).find(x => x && (x.n || x.taxi));
     DRIVER = d || null;
+    DRIVER2 = [ownArr, teamArr].map(x => x && x.driver2).find(x => x && (x.n || x.taxi)) || null;
     const dd = [ownArr, teamArr].map(x => x && x.dropDriver).find(x => x && (x.n || x.taxi));
-    DROP = a.drop ? { day: a.leave, time: a.dropTime || '', to: a.dropTo || '', driver: dd || null } : null;
+    DROP = a.drop ? { day: a.leave, time: a.dropTime || '', to: a.dropTo || '', driver: dd || null, driver2: [ownArr, teamArr].map(x => x && x.dropDriver2).find(x => x && (x.n || x.taxi)) || null } : null;
     refresh('arrival');
   };
   W.__applyArr = applyArr;

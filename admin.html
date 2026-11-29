@@ -1054,6 +1054,7 @@ async function start() {
     // one entry per person (g_<guest id> when they're on the guest list, so their phone shows it,
     // else t_<group>_<n>), all with the same details, and drivers are assigned to the whole group.
     let afEditing = null;   // group being edited
+    const OPEN2 = new Set();   // groups where '+ Add 2nd driver' was tapped
     const hasD = d => !!(d && (d.n || d.taxi));   // a driver, or a taxi booked (details may come later)
     const gKey = a => a.groupId || a.id;
     const findG = n => { n = String(n || '').trim().toLowerCase(); return n ? (GUESTS || []).find(g => String(g.name).trim().toLowerCase() === n) : null; };
@@ -1107,7 +1108,7 @@ async function start() {
         for (const m of members) {
           const isNew = !old.some(o => o.id === m.id);
           // a person added to a group that already has drivers gets the same drivers
-          const extra = isNew ? { ...(lead.driver ? { driver: lead.driver } : {}), ...(lead.dropDriver ? { dropDriver: lead.dropDriver } : {}) } : {};
+          const extra = isNew ? { ...(lead.driver ? { driver: lead.driver } : {}), ...(lead.dropDriver ? { dropDriver: lead.dropDriver } : {}), ...(lead.driver2 ? { driver2: lead.driver2 } : {}), ...(lead.dropDriver2 ? { dropDriver2: lead.dropDriver2 } : {}) } : {};
           bt.set(doc(db, 'arrivals', m.id), { ...base, ...extra, name: m.n, guestId: m.g ? m.g.id : '' }, { merge: true });
         }
         old.filter(o => !members.some(m => m.id === o.id)).forEach(o => bt.delete(doc(db, 'arrivals', o.id)));   // removed from the group
@@ -1128,11 +1129,11 @@ async function start() {
       const tp = GR.filter(g => (g.a.driver?.taxi && !g.a.driver.n) || (g.a.dropDriver?.taxi && !g.a.dropDriver.n)).length;
       $('#arrStats').innerHTML = `<div><b>${GR.length}</b><span>Groups / families</span></div><div><b>${ppl}</b><span>People arriving</span></div><div><b>${pk.length}</b><span>Need pickup</span></div><div><b>${un.length}</b><span>Pickup: no driver yet</span></div><div><b>${dr.length}</b><span>Need drop</span></div><div><b>${dun.length}</b><span>Drop: no driver yet</span></div>${tp ? `<div><b>${tp}</b><span>🚕 Taxi: driver details to add</span></div>` : ''}`;
       badges.pickups = (un.length + dun.length) || 0; tabs();
-      const opts = d => `<option value="">— Choose driver —</option>` + DRIVERS.map(x => `<option value="${x.id}" ${d?.id === x.id ? 'selected' : ''}>${esc(x.name)}${x.car ? ' · ' + esc(x.car) : ''}</option>`).join('')
+      const opts = (d, none = '— Choose driver —') => `<option value="">${none}</option>` + DRIVERS.map(x => `<option value="${x.id}" ${d?.id === x.id ? 'selected' : ''}>${esc(x.name)}${x.car ? ' · ' + esc(x.car) : ''}</option>`).join('')
         + `<option value="taxi" ${d?.taxi ? 'selected' : ''}>🚕 Taxi (no driver free)</option>`;
       const drv = (g, k, pre, stages) => { const t = g.a[k]?.taxi;
         return `<div class="grid2"><select data-${pre}drv="${esc(g.key)}" data-taxisel="${pre}">${opts(g.a[k])}</select>
-          <div class="row"><input data-${pre}eta="${esc(g.key)}" placeholder="${pre ? 'Pickup time at venue, e.g. 10:00 AM' : 'ETA, e.g. 7:50 AM'}" value="${esc(g.a[k]?.eta || '')}" style="flex:1">
+          <div class="row"><input data-${pre}eta="${esc(g.key)}" placeholder="${k.startsWith('drop') ? 'Pickup time at venue, e.g. 10:00 AM' : 'ETA, e.g. 7:50 AM'}" value="${esc(g.a[k]?.eta || '')}" style="flex:1">
           <select data-${pre}stage="${esc(g.key)}" style="width:auto">${stages.map((n, i) => `<option value="${i}" ${(g.a[k]?.stage || 0) == i ? 'selected' : ''}>${n}</option>`).join('')}</select></div></div>
           <div class="grid2" data-${pre}taxi="${esc(g.key)}" ${t ? '' : 'hidden'}>
             <input data-${pre}tn="${esc(g.key)}" placeholder="Taxi driver's name (add ~2 hr before)" value="${esc(t ? g.a[k].n : '')}">
@@ -1140,6 +1141,11 @@ async function start() {
             <input data-${pre}tc="${esc(g.key)}" placeholder="Car, e.g. White Dzire" value="${esc(t ? g.a[k].car : '')}">
             <input data-${pre}tl="${esc(g.key)}" placeholder="Number plate" value="${esc(t ? g.a[k].plate : '')}">
             <p class="small muted" style="grid-column:1/-1;margin:0">Book the taxi now. Guests see "Taxi booked"; fill in the driver's details about 2 hours before and tap the button again.</p></div>`; };
+      // A 2nd car for a big group: hidden behind "+ Add 2nd driver" until it's needed.
+      const second = (g, k, pre, stages, what) => hasD(g.a[k]) || OPEN2.has(g.key + '|' + k)
+        ? `<p class="small" style="margin:8px 0 0"><b>2nd ${what} driver</b></p>${drv(g, k, pre, stages)}
+          <div class="row" style="gap:6px"><button class="btn sm" data-a2="${esc(g.key)}" data-a2k="${k}" data-a2p="${pre}">${hasD(g.a[k]) ? `Update 2nd ${what} driver` : `Assign 2nd ${what} driver`}</button><button class="btn ghost sm" data-r2="${esc(g.key)}" data-a2k="${k}">Remove 2nd driver</button></div>`
+        : `<button class="linkbtn" data-o2="${esc(g.key)}" data-a2k="${k}" style="align-self:flex-start;margin-top:4px">+ Add 2nd ${what} driver (big group)</button>`;
       // Summary: by date, then by pickup point (and drops by date and where to). Tap a line to jump to it.
       const tmin = t => String(t || '').padStart(5, '0');
       const groupOf = k => byKey.get(k) || [];
@@ -1156,7 +1162,8 @@ async function start() {
           L.sort((x, y) => tmin(timeOf(x.a)).localeCompare(tmin(timeOf(y.a))) || String(placeOf(x.a)).localeCompare(String(placeOf(y.a))));
           return `<tr class="day"><td colspan="5">${esc(dayLbl(d) || d)} · ${L.length} group${L.length === 1 ? '' : 's'} · ${ppl} people</td></tr>` +
             L.map(g => `<tr data-go="${esc(g.key)}"><td>${esc(timeOf(g.a) || '')}</td><td>${esc(placeOf(g.a) || '—')}</td>
-              <td>${g.L.map(x => esc(x.name || 'Guest')).join(', ')}</td><td>${Math.max(+g.a.people || 1, g.L.length)}</td><td class="qa"><select data-qa="${esc(g.key)}" data-qk="${dKey}">${opts(g.a[dKey])}</select><div class="small">${hasD(g.a[dKey]) ? drvTxt(g.a[dKey]) : drvTxt(null)}</div></td></tr>`).join('');
+              <td>${g.L.map(x => esc(x.name || 'Guest')).join(', ')}</td><td>${Math.max(+g.a.people || 1, g.L.length)}</td><td class="qa"><select data-qa="${esc(g.key)}" data-qk="${dKey}">${opts(g.a[dKey])}</select><div class="small">${hasD(g.a[dKey]) ? drvTxt(g.a[dKey]) : drvTxt(null)}</div>
+                ${hasD(g.a[dKey]) || hasD(g.a[dKey + '2']) ? `<select data-qa="${esc(g.key)}" data-qk="${dKey}2" style="margin-top:6px">${opts(g.a[dKey + '2'], hasD(g.a[dKey + '2']) ? '✕ Remove 2nd driver' : '+ 2nd driver (if needed)')}</select>${hasD(g.a[dKey + '2']) ? `<div class="small">${drvTxt(g.a[dKey + '2'])}</div>` : ''}` : ''}</td></tr>`).join('');
         }).join('');
       };
       const head = '<tr><th>Time</th><th>Place</th><th>Guests</th><th>People</th><th>Driver</th></tr>';
@@ -1169,6 +1176,8 @@ async function start() {
       // assign from the summary: same driver for the whole group, keeps its time and status
       $$('#arrSummary [data-qa]').forEach(sel => { sel.onclick = e => e.stopPropagation(); sel.onchange = () => {
         const k = sel.dataset.qa, field = sel.dataset.qk, L = groupOf(k), cur = L[0]?.[field] || {};
+        if (!sel.value && field.endsWith('2')) { const bt = writeBatch(db); L.forEach(x => bt.update(doc(db, 'arrivals', x.id), { [field]: deleteField() }));
+          return bt.commit().then(() => toast('2nd driver removed')).catch(fail); }
         let v;
         if (sel.value === 'taxi') v = { id: 'taxi', taxi: true, n: cur.taxi ? cur.n || '' : '', phone: cur.taxi ? cur.phone || '' : '', car: cur.taxi ? cur.car || '' : '', plate: cur.taxi ? cur.plate || '' : '', eta: cur.eta || '', stage: cur.stage || 0 };
         else { const d = DRIVERS.find(x => x.id === sel.value); if (!d) return;
@@ -1178,7 +1187,7 @@ async function start() {
       }; });
       $$('#arrSummary [data-go]').forEach(r => r.onclick = () => { const c = $(`#arrList [data-card="${CSS.escape(r.dataset.go)}"]`); if (c) { c.scrollIntoView({ behavior: 'smooth', block: 'center' }); c.style.outline = '3px solid var(--plum)'; setTimeout(() => c.style.outline = '', 1800); } });
       const q = ($('#arrQ').value || '').trim().toLowerCase(), qd = q.replace(/\D/g, '');
-      const hit = g => !q || g.L.some(x => [x.name, x.phone, x.from, x.pickAt, x.dropTo, x.mode, x.driver?.n, x.dropDriver?.n, ...(x.members || [])].join(' ').toLowerCase().includes(q)
+      const hit = g => !q || g.L.some(x => [x.name, x.phone, x.from, x.pickAt, x.dropTo, x.mode, x.driver?.n, x.dropDriver?.n, x.driver2?.n, x.dropDriver2?.n, ...(x.members || [])].join(' ').toLowerCase().includes(q)
         || (qd.length >= 4 && String(x.phone || '').includes(qd)));
       const SHOWN = GR.filter(hit);
       $('#arrQn').textContent = q ? `${SHOWN.length} of ${GR.length} match` : '';
@@ -1189,9 +1198,9 @@ async function start() {
         <p class="small">${esc(a.mode)} · ${esc(a.from || '')}${a.pickAt ? ` · pickup at <b>${esc(a.pickAt)}</b>` : ''} · <b>${dayLbl(a.day)}, ${esc(a.time)}</b> · ${Math.max(+a.people || 1, g.L.length)} people · leaving ${dayLbl(a.leave)}</p>
         ${a.phone ? `<a class="small" href="tel:+91${esc(a.phone)}">${esc(a.phone)}</a>` : ''}
         ${a.pickup && a.mode !== 'Car' ? `<p class="small" style="margin:6px 0 0"><b>Pickup driver</b></p>${drv(g, 'driver', '', ['Assigned', 'On the way', 'Arrived'])}
-          <button class="btn sm" data-assign="${esc(g.key)}" style="align-self:flex-start">${hasD(a.driver) ? 'Update pickup driver' : 'Assign pickup driver'}</button>` : ''}
+          <button class="btn sm" data-assign="${esc(g.key)}" style="align-self:flex-start">${hasD(a.driver) ? 'Update pickup driver' : 'Assign pickup driver'}</button>${second(g, 'driver2', 'b', ['Assigned', 'On the way', 'Arrived'], 'pickup')}` : ''}
         ${a.drop ? `<p class="small" style="margin:8px 0 0"><b>Drop:</b> ${dayLbl(a.leave)}, leave the venue ${esc(a.dropTime || '')}${a.dropTo ? ` → ${esc(a.dropTo)}` : ''}</p>${drv(g, 'dropDriver', 'd', ['Assigned', 'On the way', 'Dropped'])}
-          <button class="btn sm" data-dassign="${esc(g.key)}" style="align-self:flex-start">${hasD(a.dropDriver) ? 'Update drop driver' : 'Assign drop driver'}</button>` : ''}
+          <button class="btn sm" data-dassign="${esc(g.key)}" style="align-self:flex-start">${hasD(a.dropDriver) ? 'Update drop driver' : 'Assign drop driver'}</button>${second(g, 'dropDriver2', 'e', ['Assigned', 'On the way', 'Dropped'], 'drop')}` : ''}
         ${team ? `<div class="row" style="gap:6px"><button class="btn ghost sm" data-arredit="${esc(g.key)}">Edit</button><button class="btn danger sm" data-arrdel="${esc(g.key)}">Delete</button></div>` : ''}</div>`; }).join('')
         : '<p class="muted">No arrival details yet. Guests add them in Info → My arrival.</p>';
 
@@ -1216,6 +1225,12 @@ async function start() {
       };
       $$('[data-assign]').forEach(b => b.onclick = () => assign(b.dataset.assign, 'driver', '', 'Everyone in this pickup can now see their driver'));
       $$('[data-dassign]').forEach(b => b.onclick = () => assign(b.dataset.dassign, 'dropDriver', 'd', 'Everyone in this drop can now see their driver'));
+      $$('[data-o2]').forEach(b => b.onclick = () => { OPEN2.add(b.dataset.o2 + '|' + b.dataset.a2k); renderArr(); });
+      $$('[data-a2]').forEach(b => b.onclick = () => assign(b.dataset.a2, b.dataset.a2k, b.dataset.a2p, 'Everyone in this group can now see both drivers'));
+      $$('[data-r2]').forEach(b => b.onclick = () => { const k = b.dataset.r2, f = b.dataset.a2k, L = groupOf(k); OPEN2.delete(k + '|' + f);
+        if (!L.some(x => hasD(x[f]))) return renderArr();
+        if (!confirm('Remove the 2nd driver?')) return;
+        const bt = writeBatch(db); L.forEach(x => bt.update(doc(db, 'arrivals', x.id), { [f]: deleteField() })); bt.commit().then(() => toast('2nd driver removed')).catch(fail); });
     }
 
     // ---------- guests ----------
