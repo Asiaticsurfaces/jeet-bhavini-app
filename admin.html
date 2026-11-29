@@ -357,7 +357,7 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
         <select id="rArea" style="flex:1;width:auto;min-width:120px"></select>
         <label class="row small" style="flex-wrap:nowrap"><input type="checkbox" id="rFree" style="width:18px;height:18px"> Only rooms with free beds</label>
       </div>
-      <div class="rbulk" id="rBulk" hidden><b id="rBulkN"></b><span style="flex:1"></span><button class="btn danger sm" id="rBulkDel">Delete selected</button><button class="btn ghost sm" id="rBulkClear">Clear</button></div>
+      <div class="rbulk" id="rBulk" hidden><b id="rBulkN"></b><span style="flex:1"></span><input id="rBulkArea" list="areaList" maxlength="40" placeholder="Floor / area, e.g. 3rd Floor" style="width:200px;padding:6px 10px;font-size:13px"><button class="btn sm" id="rBulkSetArea" style="background:#fff;color:var(--plum-deep)">Set floor / area</button><button class="btn danger sm" id="rBulkDel">Delete selected</button><button class="btn ghost sm" id="rBulkClear">Clear</button></div>
       <div class="stack" id="roomBoard" style="gap:18px"></div>
 
       <div class="card"><h3>Guests still without a room</h3><p class="muted small">Families from the guest list who have fewer people allotted than invited.</p><div class="stack" id="noRoom"></div></div>
@@ -1771,6 +1771,19 @@ async function start() {
       };
 
       $('#rBulkClear').onclick = () => { RSEL.clear(); renderRooms(); };
+      $('#rBulkSetArea').onclick = async () => {
+        const rs = ROOMS.filter(r => RSEL.has(r.id)), area = $('#rBulkArea').value.trim(); if (!rs.length) return;
+        if (!confirm(area ? `Move ${rs.length} room${rs.length === 1 ? '' : 's'} to "${area}"?` : `Clear the floor / area of ${rs.length} room${rs.length === 1 ? '' : 's'}?`)) return;
+        const btn = $('#rBulkSetArea'); btn.disabled = true;
+        try { for (let i = 0; i < rs.length; i += 400) { const b = writeBatch(db); rs.slice(i, i + 400).forEach(r => b.update(doc(db, 'rooms', r.id), { area })); await b.commit(); }
+          // guests' passes show "wing · area", so refresh the passes of everyone in these rooms
+          const gids = [...new Set(STAYS.filter(x => RSEL.has(x.roomId)).map(x => x.guestId).filter(g => g && GUESTS.some(y => y.id === g)))];
+          rs.forEach(r => r.area = area);
+          for (let i = 0; i < gids.length; i += 400) { const b = writeBatch(db); gids.slice(i, i + 400).forEach(g => b.update(doc(db, 'guests', g), guestPatch(g, STAYS))); await b.commit(); }
+          RSEL.clear(); $('#rBulkArea').value = ''; toast(`${rs.length} room${rs.length === 1 ? '' : 's'} moved to ${area || 'no area'}`);
+        } catch (e) { fail(e); }
+        btn.disabled = false; renderRooms();
+      };
       $('#rBulkDel').onclick = async () => {
         const rs = ROOMS.filter(r => RSEL.has(r.id)); if (!rs.length) return;
         const st = STAYS.filter(x => RSEL.has(x.roomId)), busy = rs.filter(r => st.some(x => x.roomId === r.id));
