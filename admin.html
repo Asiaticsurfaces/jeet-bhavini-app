@@ -46,7 +46,7 @@ input,select,textarea{width:100%;font:15px var(--body);padding:10px 12px;border-
 .sumtab th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em;padding:6px 8px;border-bottom:1px solid var(--line)}
 .sumtab td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 .sumtab tr.day td{background:#f6ecef;font-weight:600;color:var(--plum-deep)}
-.sumtab tr[data-go]{cursor:pointer}.sumtab tr[data-go]:hover td{background:#fbf6ef}
+.sumtab tr[data-go]{cursor:pointer}.sumtab td.qa{min-width:190px}.sumtab td.qa select{width:100%;padding:6px 8px;font-size:13px;margin-bottom:3px}.sumtab tr[data-go]:hover td{background:#fbf6ef}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
 .stats div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px;text-align:center}
 .stats b{display:block;font:600 26px var(--display);color:var(--plum-deep)}.stats span{font-size:12px;color:var(--muted)}
@@ -970,28 +970,40 @@ async function start() {
             <p class="small muted" style="grid-column:1/-1;margin:0">Book the taxi now. Guests see "Taxi booked"; fill in the driver's details about 2 hours before and tap the button again.</p></div>`; };
       // Summary: by date, then by pickup point (and drops by date and where to). Tap a line to jump to it.
       const tmin = t => String(t || '').padStart(5, '0');
+      const groupOf = k => byKey.get(k) || [];
+      // one line per group: place, time, who, how many, and their driver
+      const drvTxt = d => !d ? '<span class="chip red">Need driver</span>'
+        : d.taxi && !d.n ? '<span class="chip">🚕 Taxi · details to add</span>'
+        : `<b>${esc(d.n)}</b>${d.taxi ? ' <span class="small muted">(taxi)</span>' : ''}${d.car ? `<br><span class="small muted">${esc(d.car)}${d.plate ? ' · ' + esc(d.plate) : ''}</span>` : ''}`;
       const sumRows = (list, dayOf, placeOf, timeOf, dKey) => {
         const days = new Map();
-        for (const g of list) { const d = String(dayOf(g.a)); if (!days.has(d)) days.set(d, new Map()); const m = days.get(d), pl = placeOf(g.a) || '—';
-          if (!m.has(pl)) m.set(pl, []); m.get(pl).push(g); }
+        for (const g of list) { const d = String(dayOf(g.a)); if (!days.has(d)) days.set(d, []); days.get(d).push(g); }
         const order = d => d === '30' ? 0 : +d || 99;
-        return [...days.entries()].sort((x, y) => order(x[0]) - order(y[0])).map(([d, m]) => {
-          const all = [...m.values()].flat(), ppl = all.reduce((n, g) => n + Math.max(+g.a.people || 1, g.L.length), 0);
-          return `<tr class="day"><td colspan="5">${esc(dayLbl(d) || d)} · ${all.length} group${all.length === 1 ? '' : 's'} · ${ppl} people</td></tr>` +
-            [...m.entries()].sort((x, y) => tmin(timeOf(x[1][0].a)).localeCompare(tmin(timeOf(y[1][0].a)))).map(([pl, L]) => {
-              const times = [...new Set(L.map(g => timeOf(g.a)).filter(Boolean))].sort((x, y) => tmin(x).localeCompare(tmin(y)));
-              const p = L.reduce((n, g) => n + Math.max(+g.a.people || 1, g.L.length), 0), need = L.filter(g => !hasD(g.a[dKey])).length;
-              return `<tr data-go="${esc(L[0].key)}"><td>${esc(pl)}</td><td>${times.map(esc).join(', ')}</td><td>${L.length}</td><td>${p}</td><td>${need ? `<span class="chip red">${need} need driver</span>` : '<span class="chip sage">All assigned</span>'}</td></tr>`;
-            }).join('');
+        return [...days.entries()].sort((x, y) => order(x[0]) - order(y[0])).map(([d, L]) => {
+          const ppl = L.reduce((n, g) => n + Math.max(+g.a.people || 1, g.L.length), 0);
+          L.sort((x, y) => tmin(timeOf(x.a)).localeCompare(tmin(timeOf(y.a))) || String(placeOf(x.a)).localeCompare(String(placeOf(y.a))));
+          return `<tr class="day"><td colspan="5">${esc(dayLbl(d) || d)} · ${L.length} group${L.length === 1 ? '' : 's'} · ${ppl} people</td></tr>` +
+            L.map(g => `<tr data-go="${esc(g.key)}"><td>${esc(timeOf(g.a) || '')}</td><td>${esc(placeOf(g.a) || '—')}</td>
+              <td>${g.L.map(x => esc(x.name || 'Guest')).join(', ')}</td><td>${Math.max(+g.a.people || 1, g.L.length)}</td><td class="qa"><select data-qa="${esc(g.key)}" data-qk="${dKey}">${opts(g.a[dKey])}</select><div class="small">${hasD(g.a[dKey]) ? drvTxt(g.a[dKey]) : drvTxt(null)}</div></td></tr>`).join('');
         }).join('');
       };
-      const head = '<tr><th>Place</th><th>Time</th><th>Groups</th><th>People</th><th>Driver</th></tr>';
+      const head = '<tr><th>Time</th><th>Place</th><th>Guests</th><th>People</th><th>Driver</th></tr>';
       const pkRows = sumRows(pk, a => a.day, a => a.pickAt || (a.mode === 'Flight' ? 'Airport' : a.mode === 'Train' ? 'Station' : a.mode), a => a.time, 'driver');
       const drRows = sumRows(dr, a => a.leave, a => a.dropTo, a => a.dropTime, 'dropDriver');
       $('#arrSummary').innerHTML = (pk.length || dr.length) ? `<div class="card stack" style="gap:8px">
           ${pk.length ? `<h3>Pickups by date</h3><div class="tablewrap"><table class="sumtab">${head}${pkRows}</table></div>` : ''}
           ${dr.length ? `<h3 style="margin-top:8px">Drops by date</h3><div class="tablewrap"><table class="sumtab">${head.replace('Place', 'Drop to')}${drRows}</table></div>` : ''}
-          <p class="small muted" style="margin:0">Tap a line to jump to its card below.</p></div>` : '';
+          <p class="small muted" style="margin:0">Choose a driver right here: it's assigned to the whole group at once. Tap a line to open its card below (time, status, taxi details).</p></div>` : '';
+      // assign from the summary: same driver for the whole group, keeps its time and status
+      $$('#arrSummary [data-qa]').forEach(sel => { sel.onclick = e => e.stopPropagation(); sel.onchange = () => {
+        const k = sel.dataset.qa, field = sel.dataset.qk, L = groupOf(k), cur = L[0]?.[field] || {};
+        let v;
+        if (sel.value === 'taxi') v = { id: 'taxi', taxi: true, n: cur.taxi ? cur.n || '' : '', phone: cur.taxi ? cur.phone || '' : '', car: cur.taxi ? cur.car || '' : '', plate: cur.taxi ? cur.plate || '' : '', eta: cur.eta || '', stage: cur.stage || 0 };
+        else { const d = DRIVERS.find(x => x.id === sel.value); if (!d) return;
+          v = { id: d.id, n: d.name, phone: d.phone || '', car: d.car || '', plate: d.plate || '', eta: cur.eta || '', stage: cur.stage || 0 }; }
+        const bt = writeBatch(db); L.forEach(x => bt.update(doc(db, 'arrivals', x.id), { [field]: v }));
+        bt.commit().then(() => toast(v.taxi && !v.n ? 'Taxi booked. Add the driver\'s details in the card below about 2 hours before' : `${v.n} assigned to ${L.map(x => x.name).join(', ')}`)).catch(fail);
+      }; });
       $$('#arrSummary [data-go]').forEach(r => r.onclick = () => { const c = $(`#arrList [data-card="${CSS.escape(r.dataset.go)}"]`); if (c) { c.scrollIntoView({ behavior: 'smooth', block: 'center' }); c.style.outline = '3px solid var(--plum)'; setTimeout(() => c.style.outline = '', 1800); } });
       const q = ($('#arrQ').value || '').trim().toLowerCase(), qd = q.replace(/\D/g, '');
       const hit = g => !q || g.L.some(x => [x.name, x.phone, x.from, x.pickAt, x.dropTo, x.mode, x.driver?.n, x.dropDriver?.n, ...(x.members || [])].join(' ').toLowerCase().includes(q)
@@ -1010,7 +1022,7 @@ async function start() {
           <button class="btn sm" data-dassign="${esc(g.key)}" style="align-self:flex-start">${hasD(a.dropDriver) ? 'Update drop driver' : 'Assign drop driver'}</button>` : ''}
         ${team ? `<div class="row" style="gap:6px"><button class="btn ghost sm" data-arredit="${esc(g.key)}">Edit</button><button class="btn danger sm" data-arrdel="${esc(g.key)}">Delete</button></div>` : ''}</div>`; }).join('')
         : '<p class="muted">No arrival details yet. Guests add them in Info → My arrival.</p>';
-      const groupOf = k => byKey.get(k) || [];
+
       $$('[data-arredit]').forEach(b => b.onclick = () => openAF(b.dataset.arredit));
       $$('[data-arrdel]').forEach(b => b.onclick = () => { const L = groupOf(b.dataset.arrdel); if (!L.length || !confirm(`Delete the pickup / drop for ${L.map(x => x.name).join(', ')}?`)) return;
         const bt = writeBatch(db); L.forEach(x => bt.delete(doc(db, 'arrivals', x.id))); bt.commit().then(() => toast('Deleted')).catch(fail); });
