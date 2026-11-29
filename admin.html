@@ -46,7 +46,10 @@ input,select,textarea{width:100%;font:15px var(--body);padding:10px 12px;border-
 .sumtab th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em;padding:6px 8px;border-bottom:1px solid var(--line)}
 .sumtab td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 .sumtab tr.day td{background:#f6ecef;font-weight:600;color:var(--plum-deep)}
-.sumtab tr[data-go]{cursor:pointer}.sumtab td.qa{min-width:190px}.sumtab td.qa select{width:100%;padding:6px 8px;font-size:13px;margin-bottom:3px}.sumtab tr[data-go]:hover td{background:#fbf6ef}
+.sumtab tr[data-go]{cursor:pointer}.dsched{border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.dsched>header{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;background:var(--plum-soft);padding:8px 12px}
+.dsched>header b{font:600 17px var(--display);color:var(--plum-deep)}
+.sumtab td.qa{min-width:190px}.sumtab td.qa select{width:100%;padding:6px 8px;font-size:13px;margin-bottom:3px}.sumtab tr[data-go]:hover td{background:#fbf6ef}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
 .stats div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px;text-align:center}
 .stats b{display:block;font:600 26px var(--display);color:var(--plum-deep)}.stats span{font-size:12px;color:var(--muted)}
@@ -233,6 +236,7 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
       <p class="muted small">Assign a driver and the guest sees the name, car, number plate and a Call button on their Home screen. Drivers come from the Drivers tab of the Excel.</p>
       <div class="row" style="gap:8px;align-items:center"><input id="arrQ" type="search" placeholder="🔍 Search guest, phone, station, train or driver" style="flex:1 1 260px"><span class="small muted" id="arrQn"></span></div>
       <div id="arrSummary" class="stack"></div>
+      <div id="drvSched" class="stack"></div>
       <div class="row"><button class="btn" id="arrAdd">+ Add pickup / drop</button><span class="small muted">For guests who called or messaged instead of filling it in the app.</span></div>
       <div class="card stack" id="arrForm" hidden>
         <h3 id="arrFormTitle">Add a pickup</h3>
@@ -1054,6 +1058,7 @@ async function start() {
     // one entry per person (g_<guest id> when they're on the guest list, so their phone shows it,
     // else t_<group>_<n>), all with the same details, and drivers are assigned to the whole group.
     let afEditing = null;   // group being edited
+    let dsSel = '';   // driver schedule: one driver or all
     const OPEN2 = new Set();   // groups where '+ Add 2nd driver' was tapped
     const hasD = d => !!(d && (d.n || d.taxi));   // a driver, or a taxi booked (details may come later)
     const gKey = a => a.groupId || a.id;
@@ -1185,13 +1190,52 @@ async function start() {
         const bt = writeBatch(db); L.forEach(x => bt.update(doc(db, 'arrivals', x.id), { [field]: v }));
         bt.commit().then(() => toast(v.taxi && !v.n ? 'Taxi booked. Add the driver\'s details in the card below about 2 hours before' : `${v.n} assigned to ${L.map(x => x.name).join(', ')}`)).catch(fail);
       }; });
+      // ----- driver schedule: per driver, where to be and by when, in time order -----
+      const VENUE = 'Oleander Farms (venue)';
+      const jobs = [];
+      for (const g of GR) { const a = g.a, ppl = Math.max(+a.people || 1, g.L.length), names = g.L.map(x => x.name || 'Guest'), ph = (g.L.find(x => x.phone) || {}).phone || '';
+        if (a.pickup && a.mode !== 'Car') for (const f of ['driver', 'driver2']) if (hasD(a[f]) || f === 'driver')
+          jobs.push({ g, d: hasD(a[f]) ? a[f] : null, kind: 'Pickup', day: String(a.day), by: a.time || '', where: a.pickAt || (a.mode === 'Flight' ? 'Airport' : a.mode === 'Train' ? 'Station' : a.mode || ''),
+            to: VENUE, info: [a.mode, a.from].filter(Boolean).join(' · '), eta: hasD(a[f]) ? a[f].eta || '' : '', names, ppl, ph, second: f.endsWith('2') });
+        if (a.drop) for (const f of ['dropDriver', 'dropDriver2']) if (hasD(a[f]) || f === 'dropDriver')
+          jobs.push({ g, d: hasD(a[f]) ? a[f] : null, kind: 'Drop', day: String(a.leave), by: (hasD(a[f]) && a[f].eta) || a.dropTime || '', where: VENUE,
+            to: a.dropTo || '', info: a.dropTime ? `leaves ${a.dropTime}` : '', eta: '', names, ppl, ph, second: f.endsWith('2') }); }
+      const dOrd = d => d === '30' ? 0 : +d || 99;
+      jobs.sort((x, y) => dOrd(x.day) - dOrd(y.day) || tmin(x.by).localeCompare(tmin(y.by)));
+      const who = d => !d ? 'none' : d.taxi ? 'taxi:' + (d.n || '') : 'd:' + (d.id || d.n);
+      const DS = new Map(); for (const j of jobs) { const k = who(j.d); if (!DS.has(k)) DS.set(k, { d: j.d, L: [] }); DS.get(k).L.push(j); }
+      const dsOrder = [...DS.entries()].sort((x, y) => (x[0] === 'none') - (y[0] === 'none') || (x[0].startsWith('taxi:')) - (y[0].startsWith('taxi:')) || String(x[1].d?.n || '').localeCompare(String(y[1].d?.n || '')));
+      const dTitle = (k, d) => k === 'none' ? '⚠ No driver yet' : d.taxi ? (d.n ? `🚕 ${d.n} (taxi)` : '🚕 Taxi · details to add') : d.n;
+      const nm = L => L.length > 3 ? `${L.slice(0, 3).join(', ')} +${L.length - 3}` : L.join(', ');
+      const waText = (k, d, L) => `*${dTitle(k, d)}*${d?.car ? ` · ${d.car}${d.plate ? ' ' + d.plate : ''}` : ''}\nYour trips for the Jeet & Bhavini wedding:\n` +
+        [...new Set(L.map(j => j.day))].map(day => `\n*${dayLbl(day) || day}*\n` + L.filter(j => j.day === day).map(j =>
+          `• *${j.by || '—'}* ${j.kind.toUpperCase()} at ${j.where}${j.to ? ' → ' + j.to : ''}\n   ${nm(j.names)} (${j.ppl} people)${j.ph ? ' · guest ' + j.ph : ''}${j.info ? ' · ' + j.info : ''}`).join('\n')).join('\n');
+      const schedKeys = {};
+      $('#drvSched').innerHTML = jobs.length ? `<div class="card stack" style="gap:10px">
+          <div class="row between"><h3 style="margin:0">Driver schedule</h3><select id="dsPick" style="width:auto"><option value="">All drivers</option>${dsOrder.map(([k, x]) => `<option value="${esc(k)}" ${k === dsSel ? 'selected' : ''}>${esc(dTitle(k, x.d))} · ${x.L.length}</option>`).join('')}</select></div>
+          <p class="small muted" style="margin:0">Where each driver has to be, and by what time. Pickups: be at the station / airport by the guest's arrival time. Drops: be at the venue by the time set in the card (else the leaving time). Send each driver their list on WhatsApp.</p>
+          ${dsOrder.filter(([k]) => !dsSel || k === dsSel).map(([k, x], i) => { schedKeys[i] = [k, x];
+            const days = [...new Set(x.L.map(j => j.day))];
+            return `<div class="dsched"><header><div><b>${esc(dTitle(k, x.d))}</b> <span class="small muted">${esc([x.d?.car, x.d?.plate, x.d?.phone].filter(Boolean).join(' · '))} · ${x.L.length} trip${x.L.length === 1 ? '' : 's'}</span></div>
+              ${k === 'none' ? '' : `<span class="row" style="gap:6px">${x.d?.phone ? `<a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/91${esc(normPhone(x.d.phone))}?text=${encodeURIComponent(waText(k, x.d, x.L))}">Send on WhatsApp</a>` : ''}<button class="btn ghost sm" data-dscopy="${i}">Copy</button></span>`}</header>
+              <div class="tablewrap"><table class="sumtab" style="margin:0"><tr><th>Reach by</th><th>Job</th><th>Where</th><th>Guests</th><th>People</th></tr>
+              ${days.map(day => `<tr class="day"><td colspan="5">${esc(dayLbl(day) || day)}</td></tr>` + x.L.filter(j => j.day === day).map(j => `<tr data-go="${esc(j.g.key)}">
+                <td><b>${esc(j.by || '—')}</b>${j.eta && j.kind === 'Pickup' ? `<br><span class="small muted">ETA ${esc(j.eta)}</span>` : ''}</td>
+                <td><span class="chip ${j.kind === 'Pickup' ? 'plum' : 'sage'}">${j.kind}${j.second ? ' · 2nd car' : ''}</span></td>
+                <td><b>${esc(j.where)}</b>${j.to ? `<br><span class="small muted">→ ${esc(j.to)}</span>` : ''}${j.info ? `<br><span class="small muted">${esc(j.info)}</span>` : ''}</td>
+                <td>${esc(j.names.join(', '))}${j.ph ? `<br><a class="small" href="tel:+91${esc(j.ph)}" onclick="event.stopPropagation()">${esc(j.ph)}</a>` : ''}</td><td>${j.ppl}</td></tr>`).join('')).join('')}
+              </table></div></div>`; }).join('')}</div>` : '';
+      if ($('#dsPick')) $('#dsPick').onchange = () => { dsSel = $('#dsPick').value; renderArr(); };
+      $$('[data-dscopy]').forEach(b => b.onclick = () => { const [k, x] = schedKeys[b.dataset.dscopy];
+        navigator.clipboard.writeText(waText(k, x.d, x.L)).then(() => toast('Copied. Paste it to the driver')).catch(() => toast('Couldn\'t copy')); });
+      $$('#drvSched [data-go]').forEach(r => r.onclick = () => { const c = $(`#arrList [data-card="${CSS.escape(r.dataset.go)}"]`); if (c) { c.scrollIntoView({ behavior: 'smooth', block: 'center' }); c.style.outline = '3px solid var(--plum)'; setTimeout(() => c.style.outline = '', 1800); } });
       $$('#arrSummary [data-go]').forEach(r => r.onclick = () => { const c = $(`#arrList [data-card="${CSS.escape(r.dataset.go)}"]`); if (c) { c.scrollIntoView({ behavior: 'smooth', block: 'center' }); c.style.outline = '3px solid var(--plum)'; setTimeout(() => c.style.outline = '', 1800); } });
       const q = ($('#arrQ').value || '').trim().toLowerCase(), qd = q.replace(/\D/g, '');
       const hit = g => !q || g.L.some(x => [x.name, x.phone, x.from, x.pickAt, x.dropTo, x.mode, x.driver?.n, x.dropDriver?.n, x.driver2?.n, x.dropDriver2?.n, ...(x.members || [])].join(' ').toLowerCase().includes(q)
         || (qd.length >= 4 && String(x.phone || '').includes(qd)));
       const SHOWN = GR.filter(hit);
       $('#arrQn').textContent = q ? `${SHOWN.length} of ${GR.length} match` : '';
-      $('#arrSummary').hidden = !!q;
+      $('#arrSummary').hidden = $('#drvSched').hidden = !!q;
       $('#arrList').innerHTML = q && !SHOWN.length ? '<p class="muted">No pickup or drop matches. Try part of the name, or the station.</p>' : GR.length ? SHOWN.map(g => { const a = g.a, team = g.L.some(x => x.byTeam);
         return `<div data-card="${esc(g.key)}" class="item ${(a.pickup && a.mode !== 'Car' && !hasD(a.driver)) || (a.drop && !hasD(a.dropDriver)) ? 'open' : ''}">
         <div class="row between"><b>${g.L.map(x => esc(x.name || 'Guest (not signed in)')).join(', ')}</b><span class="row" style="gap:6px">${g.L.length > 1 ? `<span class="chip">${g.L.length} together</span>` : ''}${team ? '<span class="chip">Added by team</span>' : ''}<span class="chip ${a.pickup && a.mode !== 'Car' ? 'plum' : ''}">${a.pickup && a.mode !== 'Car' ? 'Pickup' : 'Own transport'}</span>${a.drop ? '<span class="chip plum">Drop</span>' : ''}</span></div>
