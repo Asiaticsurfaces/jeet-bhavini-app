@@ -357,7 +357,8 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
         <select id="rArea" style="flex:1;width:auto;min-width:120px"></select>
         <label class="row small" style="flex-wrap:nowrap"><input type="checkbox" id="rFree" style="width:18px;height:18px"> Only rooms with free beds</label>
       </div>
-      <div class="rbulk" id="rBulk" hidden><b id="rBulkN"></b><span style="flex:1"></span><input id="rBulkArea" list="areaList" maxlength="40" placeholder="Floor / area, e.g. 3rd Floor" style="width:200px;padding:6px 10px;font-size:13px"><button class="btn sm" id="rBulkSetArea" style="background:#fff;color:var(--plum-deep)">Set floor / area</button><button class="btn danger sm" id="rBulkDel">Delete selected</button><button class="btn ghost sm" id="rBulkClear">Clear</button></div>
+      <div class="rbulk" id="rBulk" hidden><b id="rBulkN"></b><span style="flex:1"></span><input id="rBulkWing" list="wingList" maxlength="40" placeholder="Wing / building" style="width:180px;padding:6px 10px;font-size:13px"><button class="btn sm" id="rBulkSetWing" style="background:#fff;color:var(--plum-deep)">Set wing</button>
+        <input id="rBulkArea" list="areaList" maxlength="40" placeholder="Floor / area, e.g. 3rd Floor" style="width:180px;padding:6px 10px;font-size:13px"><button class="btn sm" id="rBulkSetArea" style="background:#fff;color:var(--plum-deep)">Set floor / area</button><datalist id="wingList"></datalist><button class="btn danger sm" id="rBulkDel">Delete selected</button><button class="btn ghost sm" id="rBulkClear">Clear</button></div>
       <div class="stack" id="roomBoard" style="gap:18px"></div>
 
       <div class="card"><h3>Guests still without a room</h3><p class="muted small">Families from the guest list who have fewer people allotted than invited.</p><div class="stack" id="noRoom"></div></div>
@@ -1771,6 +1772,23 @@ async function start() {
       };
 
       $('#rBulkClear').onclick = () => { RSEL.clear(); renderRooms(); };
+      $('#rBulkSetWing').onclick = async () => {
+        const rs = ROOMS.filter(r => RSEL.has(r.id)), wing = $('#rBulkWing').value.trim(); if (!rs.length) return;
+        if (!wing) return toast('Type or pick the wing / building first');
+        // a room number can be in a wing only once
+        const clash = rs.filter(r => r.wing !== wing && ROOMS.some(x => !RSEL.has(x.id) && x.wing === wing && String(x.number) === String(r.number)));
+        const go = rs.filter(r => r.wing !== wing && !clash.includes(r));
+        if (!go.length) return toast(clash.length ? `${wing} already has room${clash.length === 1 ? '' : 's'} ${clash.map(r => r.number).join(', ')}` : `Already in ${wing}`);
+        if (!confirm(`Move ${go.length} room${go.length === 1 ? '' : 's'} to "${wing}"?${clash.length ? `\n\nSkipped (${wing} already has these numbers): ${clash.map(r => r.number).join(', ')}` : ''}`)) return;
+        const btn = $('#rBulkSetWing'); btn.disabled = true;
+        try { for (let i = 0; i < go.length; i += 400) { const b = writeBatch(db); go.slice(i, i + 400).forEach(r => b.update(doc(db, 'rooms', r.id), { wing })); await b.commit(); }
+          go.forEach(r => r.wing = wing);
+          const ids = new Set(go.map(r => r.id)), gids = [...new Set(STAYS.filter(x => ids.has(x.roomId)).map(x => x.guestId).filter(g => g && GUESTS.some(y => y.id === g)))];
+          for (let i = 0; i < gids.length; i += 400) { const b = writeBatch(db); gids.slice(i, i + 400).forEach(g => b.update(doc(db, 'guests', g), guestPatch(g, STAYS))); await b.commit(); }
+          RSEL.clear(); $('#rBulkWing').value = ''; toast(`${go.length} room${go.length === 1 ? '' : 's'} moved to ${wing}`);
+        } catch (e) { fail(e); }
+        btn.disabled = false; renderRooms();
+      };
       $('#rBulkSetArea').onclick = async () => {
         const rs = ROOMS.filter(r => RSEL.has(r.id)), area = $('#rBulkArea').value.trim(); if (!rs.length) return;
         if (!confirm(area ? `Move ${rs.length} room${rs.length === 1 ? '' : 's'} to "${area}"?` : `Clear the floor / area of ${rs.length} room${rs.length === 1 ? '' : 's'}?`)) return;
@@ -1807,6 +1825,7 @@ async function start() {
       function renderRooms() {
         const wings = [...new Set(ROOMS.map(r => r.wing))].sort(natural), areas = [...new Set(ROOMS.map(r => r.area).filter(Boolean))].sort(natural);
         wingOpts(pendingWing); pendingWing = null;
+        $('#wingList').innerHTML = wings.map(w => `<option value="${esc(w)}">`).join('');
         $('#areaList').innerHTML = areas.map(a => `<option value="${esc(a)}">`).join('');
         const fw = $('#rWing').value, fa = $('#rArea').value;
         $('#rWing').innerHTML = '<option value="">All wings</option>' + wings.map(w => `<option ${w === fw ? 'selected' : ''}>${esc(w)}</option>`).join('');
