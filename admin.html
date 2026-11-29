@@ -102,6 +102,14 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
 .gx button{border:0;background:none;color:var(--plum);font:500 12px var(--body);cursor:pointer;padding:1px 4px}.gx button.x{color:var(--red)}
 .rline .acts{display:flex;gap:10px;white-space:nowrap}
 @media(max-width:560px){.rline{grid-template-columns:52px 70px 1fr auto}.rline .acts{grid-column:4}.rline .who{grid-column:1/-1;grid-row:2}.gx{white-space:normal}}
+.tline{display:grid;grid-template-columns:62px 1fr auto;gap:10px;align-items:start;padding:10px;border-top:1px solid var(--line);font-size:13px}
+.tline:first-child{border-top:0}.tline.ready{background:var(--sage-soft)}.tline.cleaning{background:#fbf3e2}
+.tline .no{font:600 18px/1.1 var(--display);color:var(--plum-deep)}.tline .no small{display:block;font:400 11px var(--body);color:var(--muted)}
+.tline .io{display:grid;grid-template-columns:auto 1fr;gap:3px 8px;align-items:baseline}
+.tline .io .k{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.tline input[type=time]{width:auto;padding:3px 6px;font-size:13px;display:inline-block}
+.tline .btns{display:flex;flex-direction:column;gap:6px;align-items:stretch;min-width:120px}
+@media(max-width:560px){.tline{grid-template-columns:52px 1fr}.tline .btns{grid-column:1/-1;flex-direction:row}}
 .coday{display:flex;gap:6px;flex-wrap:wrap}.coday button{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:6px 10px;font:500 13px var(--body);cursor:pointer}
 .coday button[aria-pressed=true]{border-color:var(--plum);background:var(--plum-soft);color:var(--plum-deep)}
 </style>
@@ -147,6 +155,23 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
         <div class="coday" id="coDays"></div>
         <div class="stack" id="coList"></div>
       </div>
+    </section>
+
+    <section data-sec="turnover" class="stack" hidden>
+      <div class="card stack">
+        <div class="row between"><h3 style="margin:0">Room changeover</h3><button class="btn ghost sm" id="toCopy">Copy for WhatsApp</button></div>
+        <p class="small muted" style="margin:0">Worked out from the room allotments: rooms where guests leave and new guests move in on the same day. Set the check-out time and when the new guests arrive, then mark each room <b>Checked out</b> and <b>Cleaned &amp; ready</b>.</p>
+        <div class="coday" id="toDays"></div>
+        <div class="row" style="gap:10px;align-items:flex-end">
+          <label class="fld" style="width:150px"><span>Check-out time (this day)</span><input type="time" id="toOutDef"></label>
+          <label class="fld" style="width:150px"><span>New guests from</span><input type="time" id="toInDef"></label>
+          <span class="small muted" style="flex:1;min-width:160px">Used for every room unless you change a room's own time below.</span>
+        </div>
+      </div>
+      <div class="stats" id="toStats"></div>
+      <div class="card stack"><h3 style="margin:0">Changeovers: clean before the new guests come</h3><div id="toChange"></div></div>
+      <div class="card stack"><h3 style="margin:0">Check-out only (no new guests that day)</h3><div id="toOut"></div></div>
+      <div class="card stack"><h3 style="margin:0">New guests into an empty room</h3><p class="small muted" style="margin:0">Check these rooms are ready too.</p><div id="toIn"></div></div>
     </section>
 
     <section data-sec="live" class="stack">
@@ -522,11 +547,11 @@ async function start() {
 
   function run(u, role, perms) {
     // What this person may do (the security rules enforce the same).
-    const can = { ...perms, owner: role === 'owner', drivers: !!(perms.pickups || perms.team) };
+    const can = { ...perms, owner: role === 'owner', drivers: !!(perms.pickups || perms.team), turnover: !!(perms.checkin || perms.rooms) };
     // Subscribe only to data this person is allowed to read.
     const sub = (perm, ref, fn) => { if (can[perm]) onSnapshot(ref, fn, e => console.warn(perm, e.code)); };
     // ---------- tabs ----------
-    const TABS = [['checkin', 'Check-in'], ['live', 'Live'], ['help', 'Help'], ['lost', 'Lost & found'], ['pickups', 'Pickups'], ['guests', 'Guests'], ['rooms', 'Rooms'], ['photos', 'Photos'], ['events', 'Events'], ['team', 'Team']]
+    const TABS = [['checkin', 'Check-in'], ['turnover', 'Room changeover'], ['live', 'Live'], ['help', 'Help'], ['lost', 'Lost & found'], ['pickups', 'Pickups'], ['guests', 'Guests'], ['rooms', 'Rooms'], ['photos', 'Photos'], ['events', 'Events'], ['team', 'Team']]
       .filter(([k]) => can[k]);
     if (!TABS.length) { $('#tabs').innerHTML = ''; $$('[data-sec]').forEach(x => x.hidden = true);
       $('#panel').insertAdjacentHTML('beforeend', '<p class="muted">You don\'t have any permissions yet. Ask Jeet to tick what you need.</p>'); return; }
@@ -708,6 +733,96 @@ async function start() {
           requestAnimationFrame(tick); };
         tick();
       };
+    }
+
+    // ---------- room changeover (check-in desk or rooms) ----------
+    // Built from rooms + stays. turnover/{date}_{roomId}: {outTime, inTime, out, outAt, outByName, clean, cleanAt, cleanByName}; turnover/day_{date}: {outTime, inTime}.
+    if (can.turnover) {
+      let TR = [], TS = [], TO = {}, TARR = [], tDay = null;
+      const iso0 = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+      const tLbl = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+      const t12 = t => { if (!/^\d\d:\d\d$/.test(t || '')) return ''; const [h, m] = t.split(':').map(Number); return `${(h % 12) || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`; };
+      const mins = t => /^\d\d:\d\d$/.test(t || '') ? +t.slice(0, 2) * 60 + +t.slice(3) : null;
+      const tClock = t => t ? new Date(ms(t)).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }) : '';
+      const who = L => L.map(x => (Array.isArray(x.names) && x.names.filter(n => n.trim()).length ? x.names.filter(n => n.trim()).join(', ') : x.name || 'Guest')).join(', ');
+      const ppl = L => L.reduce((n, x) => n + (+x.people || 1), 0);
+      // Pickup time of an arriving stay, if the pickups team has one for that day.
+      const pickOf = (st, d) => { const day = String(+d.slice(8)), nm = (st.name || '').trim().toLowerCase();
+        const a = TARR.find(a => String(a.day) === day && a.time && (a.id === 'g_' + st.guestId || (st.guestId && a.guestId === st.guestId) || (nm && (a.name || '').trim().toLowerCase() === nm)));
+        return a ? `Pickup ${a.time}${a.pickAt || a.from ? ' · ' + (a.pickAt || a.from) : ''}` : ''; };
+      let toText = '';
+      function drawTo() {
+        if (!TR.length && !TS.length) { $('#toChange').innerHTML = '<p class="muted">No rooms allotted yet.</p>'; return; }
+        const days = [...new Set(TS.flatMap(x => [x.out, x.in]).filter(d => /^\d{4}-\d\d-\d\d$/.test(d || '')))].sort()
+          .filter(d => TS.some(x => x.out === d));
+        if (!days.length) { $('#toDays').innerHTML = ''; ['#toChange', '#toOut', '#toIn'].forEach(k => $(k).innerHTML = '<p class="muted">No check-outs in the allotments.</p>'); return; }
+        if (!days.includes(tDay)) { const t = iso0(); tDay = days.find(d => d >= t) || days.at(-1); }
+        const dayDoc = TO['day_' + tDay] || {}, defOut = dayDoc.outTime || '11:00', defIn = dayDoc.inTime || '14:00';
+        if (document.activeElement !== $('#toOutDef')) $('#toOutDef').value = defOut;
+        if (document.activeElement !== $('#toInDef')) $('#toInDef').value = defIn;
+        const roomOf = id => TR.find(r => r.id === id) || { id, number: '?', wing: '' };
+        const at = d => { const byRoom = new Map();
+          for (const x of TS) { if (x.out !== d && x.in !== d && !(x.in < d && x.out > d)) continue;
+            if (!byRoom.has(x.roomId)) byRoom.set(x.roomId, { out: [], in: [], stay: [] });
+            const b = byRoom.get(x.roomId); (x.out === d ? b.out : x.in === d ? b.in : b.stay).push(x); }
+          return [...byRoom.entries()].map(([id, b]) => ({ r: roomOf(id), ...b, k: `${d}_${id}` })); };
+        const all = at(tDay), CH = all.filter(x => x.out.length && x.in.length), OUT = all.filter(x => x.out.length && !x.in.length), IN = all.filter(x => !x.out.length && x.in.length && !x.stay.length);
+        const st = x => TO[x.k] || {};
+        const outT = x => st(x).outTime || defOut, inT = x => st(x).inTime || defIn;
+        const state = x => st(x).clean ? 'ready' : st(x).out || !x.out.length ? 'cleaning' : 'waiting';
+        // days strip: how many changeovers still need work
+        $('#toDays').innerHTML = days.map(d => { const A = at(d), ch = A.filter(x => x.out.length && x.in.length), open = A.filter(x => x.out.length && !(TO[x.k] || {}).clean).length;
+          return `<button data-tday="${d}" aria-pressed="${d === tDay}">${tLbl(d)} · ${ch.length} changeover${ch.length === 1 ? '' : 's'}${open ? ` · <b>${open} to do</b>` : ' ✓'}</button>`; }).join('');
+        $$('[data-tday]').forEach(b => b.onclick = () => { tDay = b.dataset.tday; drawTo(); });
+        const cnt = (L, f) => L.filter(f).length;
+        $('#toStats').innerHTML = `<div><b>${CH.length}</b><span>Changeovers on ${tLbl(tDay)}</span></div>
+          <div><b>${cnt([...CH, ...OUT], x => state(x) === 'waiting')}</b><span>Waiting for check-out</span></div>
+          <div><b>${cnt([...CH, ...OUT], x => state(x) === 'cleaning')}</b><span>Out, being cleaned</span></div>
+          <div><b>${cnt([...CH, ...OUT, ...IN], x => state(x) === 'ready')}</b><span>Clean &amp; ready</span></div>`;
+        const line = (x, kind) => { const s0 = st(x), S = state(x), oT = outT(x), iT = inT(x), gap = mins(iT) - mins(oT);
+          const pick = x.in.map(y => pickOf(y, tDay)).filter(Boolean)[0] || '';
+          const tight = kind === 'ch' && gap != null && gap < 90;
+          return `<div class="tline ${S}">
+            <span class="no">${esc(x.r.number)}<small>${esc([x.r.wing, x.r.area].filter(Boolean).join(' · '))}</small></span>
+            <div class="io">
+              ${x.out.length ? `<span class="k">Out</span><span><b>${esc(who(x.out))}</b> <span class="muted">· ${ppl(x.out)}</span> · by <input type="time" data-tt="outTime" data-tk="${x.k}" value="${oT}"></span>` : ''}
+              ${x.stay.length ? `<span class="k">Stays</span><span class="muted">${esc(who(x.stay))} (staying on, clean around them)</span>` : ''}
+              ${x.in.length ? `<span class="k">In</span><span><b>${esc(who(x.in))}</b> <span class="muted">· ${ppl(x.in)}</span> · from <input type="time" data-tt="inTime" data-tk="${x.k}" value="${iT}">${pick ? ` <span class="small" style="color:var(--plum)">🚗 ${esc(pick)}</span>` : ''}</span>` : ''}
+              ${kind === 'ch' && gap != null ? `<span class="k">Clean</span><span class="${tight ? 'err' : 'muted'}">${t12(oT)} → ${t12(iT)} · ${gap > 0 ? `${Math.floor(gap / 60) ? Math.floor(gap / 60) + ' h ' : ''}${gap % 60 ? gap % 60 + ' min' : ''}` : 'no time!'}${tight ? ' ⚠ tight' : ''}</span>` : ''}
+              ${s0.out ? `<span class="k">Status</span><span class="small muted">✓ Out ${tClock(s0.outAt)}${s0.outByName ? ' · ' + esc(s0.outByName) : ''}${s0.clean ? ` · ✓ Ready ${tClock(s0.cleanAt)}${s0.cleanByName ? ' · ' + esc(s0.cleanByName) : ''}` : ''}</span>`
+                : s0.clean ? `<span class="k">Status</span><span class="small muted">✓ Ready ${tClock(s0.cleanAt)}${s0.cleanByName ? ' · ' + esc(s0.cleanByName) : ''}</span>` : ''}
+            </div>
+            <div class="btns">${S === 'waiting' ? `<button class="btn sm" data-tdo="out" data-tk="${x.k}">Checked out</button>`
+              : S === 'cleaning' ? `<button class="btn sm" data-tdo="clean" data-tk="${x.k}">Cleaned &amp; ready</button>${s0.out ? `<button class="btn ghost sm" data-tdo="undoOut" data-tk="${x.k}">Undo</button>` : ''}`
+              : `<span class="chip sage" style="text-align:center">Ready ✓</span><button class="btn ghost sm" data-tdo="undoClean" data-tk="${x.k}">Undo</button>`}</div></div>`; };
+        const sortCh = L => L.sort((a, b) => (state(a) === 'ready') - (state(b) === 'ready') || (mins(inT(a)) ?? 9999) - (mins(inT(b)) ?? 9999) || String(a.r.number).localeCompare(String(b.r.number), undefined, { numeric: true }));
+        const box = (L, kind, none) => L.length ? `<div class="rlist">${sortCh(L).map(x => line(x, kind)).join('')}</div>` : `<p class="muted">${none}</p>`;
+        $('#toChange').innerHTML = box(CH, 'ch', 'No room changes hands on this day.');
+        $('#toOut').innerHTML = box(OUT, 'out', 'None.');
+        $('#toIn').innerHTML = box(IN, 'in', 'None.');
+        const byK = Object.fromEntries(all.map(x => [x.k, x]));
+        $$('[data-tt]').forEach(i => i.onchange = () => setDoc(doc(db, 'turnover', i.dataset.tk), { [i.dataset.tt]: i.value, day: tDay }, { merge: true }).then(() => toast('Time saved')).catch(fail));
+        $$('[data-tdo]').forEach(b => b.onclick = () => { const x = byK[b.dataset.tk]; if (!x) return; const a = b.dataset.tdo, me = { by: u.email, name: u.displayName || u.email };
+          if (a.startsWith('undo') && !confirm(`Undo for room ${x.r.number}?`)) return;
+          b.disabled = true;
+          const v = a === 'out' ? { out: true, outAt: serverTimestamp(), outByName: me.name } : a === 'clean' ? { clean: true, cleanAt: serverTimestamp(), cleanByName: me.name, ...(x.out.length && !st(x).out ? { out: true, outAt: serverTimestamp(), outByName: me.name } : {}) }
+            : a === 'undoOut' ? { out: false } : { clean: false };
+          const bt = writeBatch(db); bt.set(doc(db, 'turnover', x.k), { ...v, day: tDay, room: String(x.r.number) }, { merge: true });
+          // keep the Check-in tab's check-out list in step
+          if (can.checkin && (a === 'out' || a === 'undoOut' || (a === 'clean' && !st(x).out))) x.out.filter(y => y.guestId).forEach(y => bt.set(doc(db, 'checkins', y.guestId), a === 'undoOut' ? { out: false } : { out: true, outAt: serverTimestamp(), outBy: me.by, outByName: me.name }, { merge: true }));
+          bt.commit().then(() => toast(a === 'out' ? `Room ${x.r.number} checked out. Clean it now` : a === 'clean' ? `Room ${x.r.number} is ready` : 'Undone')).catch(e => { b.disabled = false; fail(e); }); });
+        // text for WhatsApp
+        toText = `*Room changeover · ${tLbl(tDay)}*\n` + (sortCh(CH).map(x => `• *${x.r.number}*${x.r.wing ? ' (' + x.r.wing + ')' : ''}: out ${who(x.out)} by ${t12(outT(x))} → in ${who(x.in)} from ${t12(inT(x))}${state(x) === 'ready' ? ' ✅' : ''}`).join('\n') || 'No changeovers')
+          + (OUT.length ? `\n\n*Check-out only*\n` + sortCh(OUT).map(x => `• ${x.r.number}: ${who(x.out)} by ${t12(outT(x))}${state(x) === 'ready' ? ' ✅' : ''}`).join('\n') : '')
+          + (IN.length ? `\n\n*New guests into empty rooms*\n` + sortCh(IN).map(x => `• ${x.r.number}: ${who(x.in)} from ${t12(inT(x))}${state(x) === 'ready' ? ' ✅' : ''}`).join('\n') : '');
+      }
+      onSnapshot(collection(db, 'rooms'), q => { TR = list(q); drawTo(); }, e => console.warn('turnover rooms', e.code));
+      onSnapshot(collection(db, 'stays'), q => { TS = list(q); drawTo(); }, e => { console.warn('turnover stays', e.code); $('#toChange').innerHTML = '<p class="err small">Couldn\'t read the room allotments (' + esc(e.code) + ').</p>'; });
+      onSnapshot(collection(db, 'turnover'), q => { TO = Object.fromEntries(q.docs.map(d => [d.id, d.data({ serverTimestamps: 'estimate' })])); drawTo(); }, e => console.warn('turnover', e.code));
+      if (can.pickups) onSnapshot(collection(db, 'arrivals'), q => { TARR = list(q); drawTo(); }, e => console.warn('turnover arrivals', e.code));
+      const saveDef = (k, el) => el.onchange = () => tDay && setDoc(doc(db, 'turnover', 'day_' + tDay), { [k]: el.value }, { merge: true }).then(() => toast('Saved for ' + tLbl(tDay))).catch(fail);
+      saveDef('outTime', $('#toOutDef')); saveDef('inTime', $('#toInDef'));
+      $('#toCopy').onclick = () => navigator.clipboard.writeText(toText).then(() => toast('Copied. Paste it in the WhatsApp group')).catch(() => toast('Couldn\'t copy'));
     }
 
     // ---------- events ----------

@@ -200,7 +200,9 @@ service cloud.firestore {
     }
     // Face index of photographer photos (128 numbers per face, no images) for "Find my photos".
     match /faces/{photoId} { allow read: if signedIn(); allow write: if can('photos'); }
-    match /rooms/{id} { allow read, write: if can('rooms'); }
-    match /stays/{id} { allow read, write: if can('rooms'); }
+    match /rooms/{id} { allow read: if can('rooms') || can('checkin'); allow write: if can('rooms'); }
+    match /stays/{id} { allow read: if can('rooms') || can('checkin'); allow write: if can('rooms'); }
+    // Room changeover tab: check-out / arrival times and cleaning status per room per day.
+    match /turnover/{id} { allow read, write: if can('rooms') || can('checkin'); }
   }
 }
