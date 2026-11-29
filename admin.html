@@ -91,6 +91,19 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
 .occ button{border:0;background:none;color:var(--plum);font:500 12px var(--body);cursor:pointer;padding:2px 4px}
 .occ button.x{color:var(--red)}
 .linkbtn{border:0;background:none;color:var(--plum);font:500 13px var(--body);cursor:pointer;padding:0;text-align:left}
+.rlist{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card)}
+.rline{display:grid;grid-template-columns:62px 74px 1fr auto;gap:10px;align-items:center;padding:7px 10px;border-top:1px solid var(--line);font-size:13px}
+.rline:first-child{border-top:0}.rline.full{background:var(--sage-soft)}
+.rline .no{font:600 18px/1 var(--display);color:var(--plum-deep)}
+.rline .st{display:flex;flex-direction:column;gap:2px;font-size:11px}.rline .st .chip{text-align:center;padding:2px 6px;font-size:11px}
+.rline .who{display:flex;flex-wrap:wrap;gap:4px 6px;min-width:0}
+.gx{display:inline-flex;align-items:center;gap:3px;background:var(--bg,#faf6ef);border:1px solid var(--line);border-radius:999px;padding:2px 4px 2px 9px;white-space:nowrap;max-width:100%}
+.gx.away{opacity:.5}.gx .d{color:var(--muted);font-size:11px}
+.gx button{border:0;background:none;color:var(--plum);font:500 12px var(--body);cursor:pointer;padding:1px 4px}.gx button.x{color:var(--red)}
+.rline .acts{display:flex;gap:10px;white-space:nowrap}
+@media(max-width:560px){.rline{grid-template-columns:52px 70px 1fr auto}.rline .acts{grid-column:4}.rline .who{grid-column:1/-1;grid-row:2}.gx{white-space:normal}}
+.coday{display:flex;gap:6px;flex-wrap:wrap}.coday button{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:6px 10px;font:500 13px var(--body);cursor:pointer}
+.coday button[aria-pressed=true]{border-color:var(--plum);background:var(--plum-soft);color:var(--plum-deep)}
 </style>
 </head>
 <body>
@@ -128,6 +141,12 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
       <div class="stats" id="ciStats"></div>
       <div class="card"><div class="row between"><h3>Pending</h3><label class="row small"><input type="checkbox" id="ciRoomOnly" checked style="width:18px;height:18px"> Only guests with a room</label></div><div class="stack" id="ciPending"></div></div>
       <div class="card"><h3>Checked in</h3><div class="stack" id="ciDone"></div></div>
+      <div class="card stack" id="coCard">
+        <div class="row between"><h3 style="margin:0">Check-outs by day</h3><span class="small muted" id="coCount"></span></div>
+        <p class="small muted" style="margin:0">Rooms that have to be vacated each day, so they can be cleaned for the next guests. Tap <b>Checked out</b> once the room is empty.</p>
+        <div class="coday" id="coDays"></div>
+        <div class="stack" id="coList"></div>
+      </div>
     </section>
 
     <section data-sec="live" class="stack">
@@ -600,7 +619,40 @@ async function start() {
         $('#ciPending').innerHTML = pend.length ? pend.map(g => row(g, true)).join('') : '<p class="muted">Everyone is checked in 🎉</p>';
         $('#ciDone').innerHTML = done.length ? done.map(g => row(g, false)).join('') : '<p class="muted">No one checked in yet.</p>';
         $$('[data-ciopen]').forEach(b => b.onclick = () => openCi(b.dataset.ciopen));
+        drawCo();
         if (ciOpen) openCi(ciOpen, true);
+      }
+      // ----- check-outs: one line per room, for the chosen day -----
+      let coDay = null;
+      const isoToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+      const coLbl = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+      function drawCo() {
+        const leaving = CG.filter(g => g.room && /^\d{4}-\d\d-\d\d$/.test(g.stayOut || ''));
+        const days = [...new Set(leaving.map(g => g.stayOut))].sort();
+        if (!days.length) { $('#coDays').innerHTML = ''; $('#coCount').textContent = ''; $('#coList').innerHTML = '<p class="muted">No check-out dates yet. They come from the guest list (Check-out column) or the room allotments.</p>'; return; }
+        if (!days.includes(coDay)) { const t = isoToday(); coDay = days.find(d => d >= t) || days.at(-1); }
+        const isOut = g => !!CI[g.id]?.out;
+        $('#coDays').innerHTML = days.map(d => { const L = leaving.filter(g => g.stayOut === d), left = new Set(L.filter(g => !isOut(g)).map(g => g.room)).size;
+          return `<button data-coday="${d}" aria-pressed="${d === coDay}">${coLbl(d)} · ${(n => `${n} room${n === 1 ? '' : 's'}`)(new Set(L.map(g => g.room)).size)}${left ? ` · <b>${left} to go</b>` : ' ✓'}</button>`; }).join('');
+        $$('[data-coday]').forEach(b => b.onclick = () => { coDay = b.dataset.coday; drawCo(); });
+        const rooms = new Map();
+        for (const g of leaving.filter(g => g.stayOut === coDay)) { const k = String(g.room); if (!rooms.has(k)) rooms.set(k, []); rooms.get(k).push(g); }
+        const R = [...rooms.entries()].sort((x, y) => (x[1].every(isOut) - y[1].every(isOut)) || x[0].localeCompare(y[0], undefined, { numeric: true }));
+        const done = R.filter(([, L]) => L.every(isOut)).length;
+        $('#coCount').textContent = `${coLbl(coDay)}: ${done} of ${R.length} rooms vacated`;
+        $('#coList').innerHTML = `<div class="rlist">${R.map(([room, L]) => { const out = L.every(isOut), c = L.map(g => CI[g.id]).find(x => x?.out);
+          const next = CG.filter(g => String(g.room) === room && g.stayIn === coDay && !L.includes(g));
+          return `<div class="rline ${out ? 'full' : ''}" style="grid-template-columns:62px 1fr auto">
+            <span class="no">${esc(room)}</span>
+            <div style="min-width:0"><b>${L.map(g => esc(g.name)).join(', ')}</b> <span class="muted small">· ${L.reduce((n, g) => n + (+g.people || 1), 0)} people${L[0].roomWhere ? ' · ' + esc(L[0].roomWhere) : ''}</span>
+              ${next.length ? `<br><span class="small" style="color:var(--plum)">New guests today: ${next.map(g => esc(g.name)).join(', ')}</span>` : ''}
+              ${out && c ? `<br><span class="small muted">✓ Out ${clock(c.outAt)}${c.outByName ? ' · ' + esc(c.outByName) : ''}</span>` : ''}</div>
+            ${out ? `<button class="btn ghost sm" data-coundo="${esc(room)}">Undo</button>` : `<button class="btn sm" data-coout="${esc(room)}">Checked out</button>`}</div>`; }).join('')}</div>`;
+        const mark = (room, out) => { const L = rooms.get(room) || [], bt = writeBatch(db);
+          L.forEach(g => bt.set(doc(db, 'checkins', g.id), out ? { out: true, outAt: serverTimestamp(), outBy: u.email, outByName: u.displayName || u.email } : { out: false }, { merge: true }));
+          return bt.commit().then(() => toast(out ? `Room ${room} checked out. Ready for cleaning` : `Room ${room}: check-out undone`)).catch(fail); };
+        $$('[data-coout]').forEach(b => b.onclick = () => { b.disabled = true; mark(b.dataset.coout, true); });
+        $$('[data-coundo]').forEach(b => b.onclick = () => confirm(`Undo the check-out of room ${b.dataset.coundo}?`) && mark(b.dataset.coundo, false));
       }
       $('#ciRoomOnly').onchange = drawCi;
       function openCi(id, quiet) {
@@ -1560,15 +1612,14 @@ async function start() {
         const occOf = r => STAYS.filter(s => s.roomId === r.id).sort((a, b) => a.in.localeCompare(b.in) || natural(a.name, b.name));
         const show = ROOMS.filter(r => (!fw || r.wing === fw) && (!fa || r.area === fa) && (!onlyFree || used(r.id, night) < r.beds)
           && (!q || [r.number, r.wing, r.area, ...occOf(r).flatMap(s => [...namesOf(s), s.guestId])].join(' ').toLowerCase().includes(q)));
+        const sd = d => dLbl(d, false);
         const card = r => {
           const n = used(r.id, night), full = n >= r.beds, occ = occOf(r);
-          const dots = Array.from({ length: Math.max(r.beds, n) }, (_, i) => `<i class="bed ${i < n ? (i >= r.beds ? 'over' : 'on') : ''}"></i>`).join('');
-          return `<div class="room ${full ? 'full' : ''}">
-            <div class="row between"><span class="no">${esc(r.number)}</span><span class="chip ${full ? 'sage' : n ? '' : 'plum'}">${full ? 'Full' : n ? `${r.beds - n} free` : 'Empty'}</span></div>
-            <div class="row between"><div class="beds" aria-label="${n} of ${r.beds} beds taken">${dots}</div><span class="small muted">${n} of ${r.beds} · ${dLbl(night, false)}</span></div>
-            ${occ.map(s => `<div class="occ ${nightsOf(s).includes(night) ? '' : 'away'}"><div style="min-width:0"><b>${namesText(s)}</b> · ${s.people || 1} ${(s.people || 1) == 1 ? 'person' : 'people'}<br><span class="muted small">${span(s)}${s.note ? ' · ' + esc(s.note) : ''}</span></div>
-              <div class="row" style="flex-wrap:nowrap;gap:0"><button data-sedit="${s.id}">Edit</button><button class="x" data-sdel="${s.id}">Remove</button></div></div>`).join('')}
-            <div class="row between"><button class="linkbtn" data-rallot="${r.id}">+ Allot</button><button class="linkbtn" style="color:var(--muted)" data-redit="${r.id}">Edit room</button></div></div>`;
+          return `<div class="rline ${full ? 'full' : ''}">
+            <span class="no">${esc(r.number)}</span>
+            <span class="st"><span class="chip ${full ? 'sage' : n ? '' : 'plum'}">${full ? 'Full' : n ? `${r.beds - n} free` : 'Empty'}</span><span class="muted" style="text-align:center">${n} of ${r.beds}</span></span>
+            <div class="who">${occ.length ? occ.map(s => `<span class="gx ${nightsOf(s).includes(night) ? '' : 'away'}" title="${esc(namesOf(s).filter(x => x.trim()).join(', '))}${s.note ? ' · ' + esc(s.note) : ''}"><b>${namesText(s)}</b>${(+s.people || 1) > 1 ? ` <span class="d">×${s.people}</span>` : ''} <span class="d">${sd(s.in)}–${sd(s.out)}</span>${s.note ? ' <span class="d">📝</span>' : ''}<button data-sedit="${s.id}" title="Edit">✎</button><button class="x" data-sdel="${s.id}" title="Remove">✕</button></span>`).join('') : '<span class="muted small">No one yet</span>'}</div>
+            <span class="acts"><button class="linkbtn" data-rallot="${r.id}">+ Allot</button><button class="linkbtn" style="color:var(--muted)" data-redit="${r.id}">Edit</button></span></div>`;
         };
         if (!ROOMS.length) {
           $('#roomBoard').innerHTML = '<div class="card"><b>No rooms yet</b><p class="muted small">Add the property\'s rooms below: the wing, the area, the room numbers and how many people fit in each. Then allot guests from here.</p></div>';
@@ -1579,7 +1630,7 @@ async function start() {
             const free = inW.reduce((t, r) => t + Math.max(0, r.beds - used(r.id, night)), 0);
             const ars = [...new Set(inW.map(r => r.area || ''))].sort(natural);
             return `<div class="wing"><header><h3>${esc(w)}</h3><span class="small muted">${inW.length} room${inW.length === 1 ? '' : 's'} · ${free} bed${free === 1 ? '' : 's'} free on ${dLbl(night)}</span></header>
-              ${ars.map(a => `${ars.length > 1 || a ? `<div class="area">${esc(a || 'Other rooms')}</div>` : ''}<div class="roomgrid">${inW.filter(r => (r.area || '') === a).sort((x, y) => natural(x.number, y.number)).map(card).join('')}</div>`).join('')}</div>`; }).join('')
+              ${ars.map(a => `${ars.length > 1 || a ? `<div class="area">${esc(a || 'Other rooms')}</div>` : ''}<div class="rlist">${inW.filter(r => (r.area || '') === a).sort((x, y) => natural(x.number, y.number)).map(card).join('')}</div>`).join('')}</div>`; }).join('')
             : '<p class="muted">No rooms match.</p>';
         }
         $$('[data-rallot]').forEach(b => b.onclick = () => { if (editStay) resetForm(); roomOpts(b.dataset.rallot); toForm(); $('#sGuest').focus(); });
