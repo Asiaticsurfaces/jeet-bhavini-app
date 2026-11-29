@@ -101,7 +101,11 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
 .gx.away{opacity:.5}.gx .d{color:var(--muted);font-size:11px}
 .gx button{border:0;background:none;color:var(--plum);font:500 12px var(--body);cursor:pointer;padding:1px 4px}.gx button.x{color:var(--red)}
 .rline .acts{display:flex;gap:10px;white-space:nowrap}
-@media(max-width:560px){.rline{grid-template-columns:52px 70px 1fr auto}.rline .acts{grid-column:4}.rline .who{grid-column:1/-1;grid-row:2}.gx{white-space:normal}}
+.rline.sel{grid-template-columns:22px 62px 74px 1fr auto}.rline.sel.on{background:var(--plum-soft)}
+.rline input[type=checkbox],.wing header input[type=checkbox]{width:18px;height:18px;margin:0;cursor:pointer}
+.rbulk{position:sticky;top:8px;z-index:5;display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--plum-deep);color:#fff;border-radius:12px;padding:10px 14px}
+.rbulk .btn.ghost{color:#fff;border-color:rgba(255,255,255,.6)}.rbulk .btn.danger{background:#c0392b;color:#fff;border-color:#c0392b}
+@media(max-width:560px){.rline{grid-template-columns:52px 70px 1fr auto}.rline .acts{grid-column:4}.rline.sel{grid-template-columns:22px 52px 66px 1fr auto}.rline.sel .acts{grid-column:5}.rline .who{grid-column:1/-1;grid-row:2}.gx{white-space:normal}}
 .tline{display:grid;grid-template-columns:62px 1fr auto;gap:10px;align-items:start;padding:10px;border-top:1px solid var(--line);font-size:13px}
 .tline:first-child{border-top:0}.tline.ready{background:var(--sage-soft)}.tline.cleaning{background:#fbf3e2}
 .tline .no{font:600 18px/1.1 var(--display);color:var(--plum-deep)}.tline .no small{display:block;font:400 11px var(--body);color:var(--muted)}
@@ -349,6 +353,7 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
         <select id="rArea" style="flex:1;width:auto;min-width:120px"></select>
         <label class="row small" style="flex-wrap:nowrap"><input type="checkbox" id="rFree" style="width:18px;height:18px"> Only rooms with free beds</label>
       </div>
+      <div class="rbulk" id="rBulk" hidden><b id="rBulkN"></b><span style="flex:1"></span><button class="btn danger sm" id="rBulkDel">Delete selected</button><button class="btn ghost sm" id="rBulkClear">Clear</button></div>
       <div class="stack" id="roomBoard" style="gap:18px"></div>
 
       <div class="card"><h3>Guests still without a room</h3><p class="muted small">Families from the guest list who have fewer people allotted than invited.</p><div class="stack" id="noRoom"></div></div>
@@ -1422,6 +1427,7 @@ async function start() {
       const allotted = (gid, skip) => Math.max(0, ...NIGHTS.map(n => STAYS.filter(s => s.guestId === gid && s.id !== skip && s.in <= n && n < s.out).reduce((t, s) => t + (+s.people || 1), 0)));
       const leftOf = g => (+g.people || 1) - allotted(g.id);
       let night = '2026-12-01', editStay = null, editRoom = null, pendingWing = null;
+      const RSEL = new Set();   // rooms ticked for deleting together
       // Names of everyone in a stay (older entries only have one combined name).
       const namesOf = s => Array.isArray(s.names) && s.names.length ? s.names : [s.name || '', ...Array(Math.max(0, (+s.people || 1) - 1)).fill('')];
       const namesText = s => { const L = namesOf(s), f = L.filter(x => x.trim()), b = L.length - f.length;
@@ -1705,6 +1711,25 @@ async function start() {
         confirm(`Delete room ${r.number} (${whereOf(r)})?`) && deleteDoc(doc(db, 'rooms', r.id)).then(() => { toast('Room deleted'); raClose(); }).catch(fail);
       };
 
+      $('#rBulkClear').onclick = () => { RSEL.clear(); renderRooms(); };
+      $('#rBulkDel').onclick = async () => {
+        const rs = ROOMS.filter(r => RSEL.has(r.id)); if (!rs.length) return;
+        const st = STAYS.filter(x => RSEL.has(x.roomId)), busy = rs.filter(r => st.some(x => x.roomId === r.id));
+        const nums = rs.map(r => r.number).sort(natural);
+        let msg = `Delete ${rs.length} room${rs.length === 1 ? '' : 's'}?\n\n${nums.slice(0, 40).join(', ')}${nums.length > 40 ? ` … and ${nums.length - 40} more` : ''}`;
+        if (busy.length) msg += `\n\n${busy.length} of them have guests allotted (${[...new Set(st.map(x => x.name || 'Guest'))].slice(0, 8).join(', ')}${st.length > 8 ? '…' : ''}). Those allotments will be removed too, and those guests will show as "without a room".`;
+        if (st.length > 200) return toast('Too many guests in these rooms to remove at once. Select fewer rooms (or remove the guests first).');
+        if (!confirm(msg + '\n\nThis can\'t be undone.')) return;
+        const btn = $('#rBulkDel'); btn.disabled = true; btn.textContent = 'Deleting…';
+        try {
+          if (st.length) await commit(st.map(x => ({ del: x.id })), st.map(x => x.guestId).filter(Boolean));
+          for (let i = 0; i < rs.length; i += 400) { const b = writeBatch(db); rs.slice(i, i + 400).forEach(r => b.delete(doc(db, 'rooms', r.id))); await b.commit(); }
+          if (rs.some(r => r.id === editRoom)) raClose();
+          RSEL.clear(); toast(`Deleted ${rs.length} room${rs.length === 1 ? '' : 's'}`);
+        } catch (e) { fail(e); }
+        btn.disabled = false; btn.textContent = 'Delete selected'; renderRooms();
+      };
+
       // ----- board -----
       ['#rQ', '#rWing', '#rArea', '#rFree'].forEach(id => $(id).oninput = $(id).onchange = () => renderRooms());
       function renderRooms() {
@@ -1730,7 +1755,8 @@ async function start() {
         const sd = d => dLbl(d, false);
         const card = r => {
           const n = used(r.id, night), full = n >= r.beds, occ = occOf(r);
-          return `<div class="rline ${full ? 'full' : ''}">
+          return `<div class="rline sel ${full ? 'full' : ''} ${RSEL.has(r.id) ? 'on' : ''}">
+            <input type="checkbox" data-rsel="${r.id}" ${RSEL.has(r.id) ? 'checked' : ''} aria-label="Select room ${esc(r.number)}">
             <span class="no">${esc(r.number)}</span>
             <span class="st"><span class="chip ${full ? 'sage' : n ? '' : 'plum'}">${full ? 'Full' : n ? `${r.beds - n} free` : 'Empty'}</span><span class="muted" style="text-align:center">${n} of ${r.beds}</span></span>
             <div class="who">${occ.length ? occ.map(s => `<span class="gx ${nightsOf(s).includes(night) ? '' : 'away'}" title="${esc(namesOf(s).filter(x => x.trim()).join(', '))}${s.note ? ' · ' + esc(s.note) : ''}"><b>${namesText(s)}</b>${(+s.people || 1) > 1 ? ` <span class="d">×${s.people}</span>` : ''} <span class="d">${sd(s.in)}–${sd(s.out)}</span>${s.note ? ' <span class="d">📝</span>' : ''}<button data-sedit="${s.id}" title="Edit">✎</button><button class="x" data-sdel="${s.id}" title="Remove">✕</button></span>`).join('') : '<span class="muted small">No one yet</span>'}</div>
@@ -1744,10 +1770,18 @@ async function start() {
           $('#roomBoard').innerHTML = ws.length ? ws.map(w => { const inW = show.filter(r => r.wing === w);
             const free = inW.reduce((t, r) => t + Math.max(0, r.beds - used(r.id, night)), 0);
             const ars = [...new Set(inW.map(r => r.area || ''))].sort(natural);
-            return `<div class="wing"><header><h3>${esc(w)}</h3><span class="small muted">${inW.length} room${inW.length === 1 ? '' : 's'} · ${free} bed${free === 1 ? '' : 's'} free on ${dLbl(night)}</span></header>
+            const allOn = inW.every(r => RSEL.has(r.id));
+            return `<div class="wing"><header><label class="row" style="gap:8px;flex-wrap:nowrap;cursor:pointer"><input type="checkbox" data-rselw="${esc(w)}" ${allOn ? 'checked' : ''} title="Select every room shown in this wing"><h3>${esc(w)}</h3></label><span class="small muted">${inW.length} room${inW.length === 1 ? '' : 's'} · ${free} bed${free === 1 ? '' : 's'} free on ${dLbl(night)}</span></header>
               ${ars.map(a => `${ars.length > 1 || a ? `<div class="area">${esc(a || 'Other rooms')}</div>` : ''}<div class="rlist">${inW.filter(r => (r.area || '') === a).sort((x, y) => natural(x.number, y.number)).map(card).join('')}</div>`).join('')}</div>`; }).join('')
             : '<p class="muted">No rooms match.</p>';
         }
+        // tick boxes: select rooms (or a whole wing) and delete them together
+        for (const id of [...RSEL]) if (!ROOMS.some(r => r.id === id)) RSEL.delete(id);
+        const bulk = () => { $('#rBulk').hidden = !RSEL.size; $('#rBulkN').textContent = `${RSEL.size} room${RSEL.size === 1 ? '' : 's'} selected`; };
+        bulk();
+        $$('[data-rsel]').forEach(c => c.onchange = () => { c.checked ? RSEL.add(c.dataset.rsel) : RSEL.delete(c.dataset.rsel); c.closest('.rline').classList.toggle('on', c.checked); bulk();
+          const w = c.closest('.wing'), all = [...w.querySelectorAll('[data-rsel]')]; w.querySelector('[data-rselw]').checked = all.every(x => x.checked); });
+        $$('[data-rselw]').forEach(c => c.onchange = () => { c.closest('.wing').querySelectorAll('[data-rsel]').forEach(x => { x.checked = c.checked; c.checked ? RSEL.add(x.dataset.rsel) : RSEL.delete(x.dataset.rsel); x.closest('.rline').classList.toggle('on', c.checked); }); bulk(); });
         $$('[data-rallot]').forEach(b => b.onclick = () => { if (editStay) resetForm(); roomOpts(b.dataset.rallot); toForm(); $('#sGuest').focus(); });
         $$('[data-redit]').forEach(b => b.onclick = () => raOpen(ROOMS.find(r => r.id === b.dataset.redit)));
         $$('[data-sedit]').forEach(b => b.onclick = () => editStayForm(STAYS.find(s => s.id === b.dataset.sedit)));
