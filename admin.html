@@ -154,6 +154,7 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
       </div>
       <div class="card stack" id="ciCard" hidden></div>
       <div class="stats" id="ciStats"></div>
+      <div class="card stack" id="ciSum" style="gap:8px"></div>
       <div class="card"><div class="row between"><h3>Pending</h3><label class="row small"><input type="checkbox" id="ciRoomOnly" checked style="width:18px;height:18px"> Only guests with a room</label></div><div class="stack" id="ciPending"></div></div>
       <div class="card"><h3>Checked in</h3><div class="stack" id="ciDone"></div></div>
       <div class="card stack" id="coCard">
@@ -644,11 +645,34 @@ async function start() {
       const sideTxt = g => /bride/i.test(g.side || '') ? "Bride's side" : /groom/i.test(g.side || '') ? "Groom's side" : '';
       onSnapshot(collection(db, 'guests'), s => { CG = list(s); drawCi(); }, e => console.warn('checkin guests', e.code));
       onSnapshot(collection(db, 'checkins'), s => { CI = Object.fromEntries(s.docs.map(d => [d.id, { id: d.id, ...d.data({ serverTimestamps: 'estimate' }) }])); drawCi(); }, e => console.warn('checkins', e.code));
+      // Same room = same room number in the same building, with stays that overlap (a changeover's leaving guests don't count).
+      const roomKey = g => g.room ? `${String(g.roomWhere || '').trim().toLowerCase()}|${String(g.room).trim().toLowerCase()}` : '';
+      const overlap = (a, b) => !a.stayIn || !b.stayIn || (a.stayIn < (b.stayOut || '9999') && b.stayIn < (a.stayOut || '9999'));
+      const roomMates = g => roomKey(g) ? CG.filter(x => x.id !== g.id && roomKey(x) === roomKey(g) && overlap(x, g)) : [];
+      const dLbl2 = d => /^\d{4}-\d\d-\d\d$/.test(d || '') ? new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }) : 'No date';
+      function drawCiSum() {
+        const R = new Map();   // room -> guests
+        for (const g of CG) { const k = roomKey(g); if (!k) continue; const kk = k + '|' + (g.stayIn || ''); if (!R.has(kk)) R.set(kk, []); R.get(kk).push(g); }   // a room counts once per arrival (a changeover is two)
+        const isIn = g => !!CI[g.id]?.in, ppl = L => L.reduce((n, g) => n + (+g.people || 1), 0);
+        const rooms = [...R.values()], rIn = rooms.filter(L => L.some(isIn));
+        const roomPpl = CG.filter(g => roomKey(g)), pIn = roomPpl.filter(isIn);
+        const tbl = (title, key, lbl) => { const M = new Map();
+          for (const L of rooms) { const k = key(L); if (!M.has(k)) M.set(k, []); M.get(k).push(L); }
+          const rowsH = [...M.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]), undefined, { numeric: true })).map(([k, Ls]) => { const ri = Ls.filter(L => L.some(isIn)).length, all = Ls.flat(), pi = all.filter(isIn);
+            return `<tr><td><b>${esc(lbl(k))}</b></td><td><b>${ri}</b> / ${Ls.length}</td><td>${Ls.length - ri}</td><td><b>${ppl(pi)}</b> / ${ppl(all)}</td><td style="min-width:90px"><div style="height:8px;border-radius:4px;background:var(--line);overflow:hidden"><div style="height:100%;width:${Ls.length ? Math.round(ri / Ls.length * 100) : 0}%;background:var(--sage)"></div></div></td></tr>`; }).join('');
+          return `<h3 style="margin:6px 0 0">${title}</h3><div class="tablewrap"><table class="sumtab"><tr><th>${title === 'By building' ? 'Building' : 'Arrival day'}</th><th>Rooms in</th><th>Rooms pending</th><th>People in</th><th></th></tr>${rowsH}</table></div>`; };
+        $('#ciSum').innerHTML = rooms.length ? `<div class="row between"><h3 style="margin:0">Check-in summary</h3><span class="small muted">${rIn.length} of ${rooms.length} rooms checked in</span></div>
+          <div class="stats" style="margin:0"><div><b>${rIn.length}<span style="font-size:.55em;color:var(--muted)"> / ${rooms.length}</span></b><span>Rooms checked in</span></div><div><b>${rooms.length - rIn.length}</b><span>Rooms pending</span></div>
+            <div><b>${ppl(pIn)}<span style="font-size:.55em;color:var(--muted)"> / ${ppl(roomPpl)}</span></b><span>People with a room checked in</span></div></div>
+          ${tbl('By arrival day', L => L.map(g => g.stayIn || '').sort()[0] || '', dLbl2)}
+          ${tbl('By building', L => L[0].roomWhere || 'Other', k => k)}` : '';
+      }
       function drawCi() {
+        drawCiSum();
         const done = CG.filter(g => CI[g.id]?.in).sort((a, b) => ms(CI[b.id].at) - ms(CI[a.id].at));
         const pend = CG.filter(g => !CI[g.id]?.in && (!$('#ciRoomOnly').checked || g.room)).sort((a, b) => String(a.room || '~').localeCompare(String(b.room || '~'), undefined, { numeric: true }) || a.name.localeCompare(b.name));
         const ppl = L => L.reduce((n, g) => n + (+g.people || 1), 0), allPend = CG.filter(g => !CI[g.id]?.in);
-        $('#ciStats').innerHTML = `<div><b>${done.length}</b><span>Families checked in · ${ppl(done)} people</span></div><div><b>${allPend.length}</b><span>Families pending · ${ppl(allPend)} people</span></div><div><b>${done.reduce((n, g) => n + (+CI[g.id].keys || 0), 0)}</b><span>Keys handed out</span></div>`;
+        $('#ciStats').innerHTML = `<div><b>${done.length}</b><span>Guests checked in · ${ppl(done)} people</span></div><div><b>${allPend.length}</b><span>Guests pending · ${ppl(allPend)} people</span></div><div><b>${done.reduce((n, g) => n + (+CI[g.id].keys || 0), 0)}</b><span>Keys handed out</span></div>`;
         const row = (g, btn) => `<div class="item"><div class="row between" style="flex-wrap:nowrap"><div><b>${esc(g.name)}</b><p class="small">${esc(roomTxt(g))} · ${+g.people || 1} ${(+g.people || 1) === 1 ? 'person' : 'people'}${sideTxt(g) ? ' · ' + sideTxt(g) : ''}</p>${btn ? '' : `<p class="small muted">✓ ${clock(CI[g.id].at)} · ${CI[g.id].keys || 0} key${CI[g.id].keys === 1 ? '' : 's'} · ${esc(CI[g.id].byName || CI[g.id].by || '')}</p>`}</div>
           <button class="btn ${btn ? '' : 'ghost'} sm" data-ciopen="${esc(g.id)}">${btn ? 'Check in' : 'Open'}</button></div></div>`;
         $('#ciPending').innerHTML = pend.length ? pend.map(g => row(g, true)).join('') : '<p class="muted">Everyone is checked in 🎉</p>';
@@ -702,16 +726,26 @@ async function start() {
           ${mates.length ? `<p class="small">Sharing the room with: <b>${mates.map(esc).join(', ')}</b></p>` : ''}
           ${c?.in ? `<p>✓ Checked in <b>${clock(c.at)}</b> by ${esc(c.byName || c.by || '')} · ${c.keys || 0} key${c.keys === 1 ? '' : 's'} given</p>
               <div class="row"><button class="btn ghost sm" id="ciUndo">Undo check-in</button><button class="btn ghost sm" id="ciClose">Close</button></div>`
-            : `<div class="row" style="align-items:flex-end"><label class="fld" style="width:120px"><span>Keys given</span><input id="ciKeys" type="number" min="0" max="10" value="${g.room ? 1 : 0}"></label>
+            : `${(() => { const m = roomMates(g).filter(x => !CI[x.id]?.in); return m.length ? `<label class="row small" style="flex-wrap:nowrap;align-items:flex-start;gap:8px;background:var(--sage-soft);padding:8px 10px;border-radius:10px"><input type="checkbox" id="ciRoomAll" checked style="width:18px;height:18px;flex:none;margin-top:2px"><span>Also check in the other <b>${m.length}</b> in room ${esc(g.room)}: ${m.map(x => esc(x.name)).join(', ')}</span></label>` : ''; })()}
+              <div class="row" style="align-items:flex-end"><label class="fld" style="width:120px"><span>Keys given</span><input id="ciKeys" type="number" min="0" max="10" value="${g.room ? 1 : 0}"></label>
               <button class="btn" id="ciGo">Give keys &amp; check in</button><button class="btn ghost" id="ciClose">Close</button></div>
               ${g.room ? '' : '<p class="small err">No room allotted yet. You can still check them in.</p>'}`}`;
         $('#ciClose').onclick = () => { ciOpen = null; box.hidden = true; };
         if ($('#ciGo')) $('#ciGo').onclick = async () => {
           $('#ciGo').disabled = true;
-          try { await setDoc(doc(db, 'checkins', id), { in: true, at: serverTimestamp(), by: u.email, byName: u.displayName || u.email, keys: Math.max(0, +$('#ciKeys').value || 0), room: g.room || '', name: g.name, people: +g.people || 1 });
-            toast(`${g.name} checked in`); } catch (e) { fail(e); $('#ciGo').disabled = false; }
+          // the whole room checks in together (keys are counted once, on this guest)
+          const others = $('#ciRoomAll')?.checked ? roomMates(g).filter(x => !CI[x.id]?.in) : [];
+          const base = { in: true, at: serverTimestamp(), by: u.email, byName: u.displayName || u.email, room: g.room || '' };
+          try { const bt = writeBatch(db);
+            bt.set(doc(db, 'checkins', id), { ...base, keys: Math.max(0, +$('#ciKeys').value || 0), name: g.name, people: +g.people || 1 });
+            others.forEach(x => bt.set(doc(db, 'checkins', x.id), { ...base, keys: 0, name: x.name, people: +x.people || 1, withRoom: g.name }));
+            await bt.commit();
+            toast(others.length ? `Room ${g.room} checked in: ${[g, ...others].map(x => x.name).join(', ')}` : `${g.name} checked in`); } catch (e) { fail(e); $('#ciGo').disabled = false; }
         };
-        if ($('#ciUndo')) $('#ciUndo').onclick = () => confirm(`Undo ${g.name}'s check-in?`) && deleteDoc(doc(db, 'checkins', id)).then(() => toast('Check-in undone')).catch(fail);
+        if ($('#ciUndo')) $('#ciUndo').onclick = () => { if (!confirm(`Undo ${g.name}'s check-in?`)) return;
+          const m = roomMates(g).filter(x => CI[x.id]?.in), all = m.length && confirm(`Also undo the check-in of the others in room ${g.room}?\n\n${m.map(x => x.name).join(', ')}\n\nOK = whole room · Cancel = only ${g.name}`);
+          const bt = writeBatch(db); [g, ...(all ? m : [])].forEach(x => bt.delete(doc(db, 'checkins', x.id)));
+          bt.commit().then(() => toast(all ? `Room ${g.room}: check-in undone` : 'Check-in undone')).catch(fail); };
         if (!quiet) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
       // Search by name or room (guests without a phone, or a QR that won't scan).
