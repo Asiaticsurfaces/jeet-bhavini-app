@@ -155,6 +155,7 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
       <div class="card stack" id="ciCard" hidden></div>
       <div class="stats" id="ciStats"></div>
       <div class="card stack" id="ciSum" style="gap:8px"></div>
+      <div class="card stack" id="ciHam" style="gap:8px"></div>
       <div class="card"><div class="row between"><h3>Pending</h3><label class="row small"><input type="checkbox" id="ciRoomOnly" checked style="width:18px;height:18px"> Only guests with a room</label></div><div class="stack" id="ciPending"></div></div>
       <div class="card"><h3>Checked in</h3><div class="stack" id="ciDone"></div></div>
       <div class="card stack" id="coCard">
@@ -650,22 +651,46 @@ async function start() {
       const overlap = (a, b) => !a.stayIn || !b.stayIn || (a.stayIn < (b.stayOut || '9999') && b.stayIn < (a.stayOut || '9999'));
       const roomMates = g => roomKey(g) ? CG.filter(x => x.id !== g.id && roomKey(x) === roomKey(g) && overlap(x, g)) : [];
       const dLbl2 = d => /^\d{4}-\d\d-\d\d$/.test(d || '') ? new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }) : 'No date';
+      // Hamper placed in the room: stored on every guest of the room (checkins/{id}.hamper).
+      const hamOf = g => [g, ...roomMates(g)].map(x => CI[x.id]).find(c => c?.hamper);
+      const setHamper = (g, on) => { const bt = writeBatch(db), L = [g, ...roomMates(g)];
+        L.forEach(x => bt.set(doc(db, 'checkins', x.id), on ? { hamper: true, hamperAt: serverTimestamp(), hamperBy: u.displayName || u.email, name: x.name } : { hamper: false }, { merge: true }));
+        return bt.commit().then(() => toast(on ? `🎁 Hamper given${g.room ? ' · room ' + g.room : ''}` : 'Hamper marked not given')).catch(fail); };
+      const hamChip = g => hamOf(g) ? '<span class="chip sage">🎁 Hamper given</span>' : '<span class="chip">🎁 No hamper yet</span>';
+      let hamDay = '', hamOnlyNo = true;
       function drawCiSum() {
         const R = new Map();   // room -> guests
         for (const g of CG) { const k = roomKey(g); if (!k) continue; const kk = k + '|' + (g.stayIn || ''); if (!R.has(kk)) R.set(kk, []); R.get(kk).push(g); }   // a room counts once per arrival (a changeover is two)
         const isIn = g => !!CI[g.id]?.in, ppl = L => L.reduce((n, g) => n + (+g.people || 1), 0);
         const rooms = [...R.values()], rIn = rooms.filter(L => L.some(isIn));
         const roomPpl = CG.filter(g => roomKey(g)), pIn = roomPpl.filter(isIn);
+        const hasH = L => L.some(g => CI[g.id]?.hamper), rH = rooms.filter(hasH);
         const tbl = (title, key, lbl) => { const M = new Map();
           for (const L of rooms) { const k = key(L); if (!M.has(k)) M.set(k, []); M.get(k).push(L); }
           const rowsH = [...M.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]), undefined, { numeric: true })).map(([k, Ls]) => { const ri = Ls.filter(L => L.some(isIn)).length, all = Ls.flat(), pi = all.filter(isIn);
-            return `<tr><td><b>${esc(lbl(k))}</b></td><td><b>${ri}</b> / ${Ls.length}</td><td>${Ls.length - ri}</td><td><b>${ppl(pi)}</b> / ${ppl(all)}</td><td style="min-width:90px"><div style="height:8px;border-radius:4px;background:var(--line);overflow:hidden"><div style="height:100%;width:${Ls.length ? Math.round(ri / Ls.length * 100) : 0}%;background:var(--sage)"></div></div></td></tr>`; }).join('');
-          return `<h3 style="margin:6px 0 0">${title}</h3><div class="tablewrap"><table class="sumtab"><tr><th>${title === 'By building' ? 'Building' : 'Arrival day'}</th><th>Rooms in</th><th>Rooms pending</th><th>People in</th><th></th></tr>${rowsH}</table></div>`; };
+            return `<tr><td><b>${esc(lbl(k))}</b></td><td><b>${ri}</b> / ${Ls.length}</td><td>${Ls.length - ri}</td><td><b>${ppl(pi)}</b> / ${ppl(all)}</td><td>🎁 <b>${Ls.filter(hasH).length}</b> / ${Ls.length}</td><td style="min-width:90px"><div style="height:8px;border-radius:4px;background:var(--line);overflow:hidden"><div style="height:100%;width:${Ls.length ? Math.round(ri / Ls.length * 100) : 0}%;background:var(--sage)"></div></div></td></tr>`; }).join('');
+          return `<h3 style="margin:6px 0 0">${title}</h3><div class="tablewrap"><table class="sumtab"><tr><th>${title === 'By building' ? 'Building' : 'Arrival day'}</th><th>Rooms in</th><th>Rooms pending</th><th>People in</th><th>Hampers</th><th></th></tr>${rowsH}</table></div>`; };
         $('#ciSum').innerHTML = rooms.length ? `<div class="row between"><h3 style="margin:0">Check-in summary</h3><span class="small muted">${rIn.length} of ${rooms.length} rooms checked in</span></div>
           <div class="stats" style="margin:0"><div><b>${rIn.length}<span style="font-size:.55em;color:var(--muted)"> / ${rooms.length}</span></b><span>Rooms checked in</span></div><div><b>${rooms.length - rIn.length}</b><span>Rooms pending</span></div>
-            <div><b>${ppl(pIn)}<span style="font-size:.55em;color:var(--muted)"> / ${ppl(roomPpl)}</span></b><span>People with a room checked in</span></div></div>
+            <div><b>${ppl(pIn)}<span style="font-size:.55em;color:var(--muted)"> / ${ppl(roomPpl)}</span></b><span>People with a room checked in</span></div>
+            <div><b>${rH.length}<span style="font-size:.55em;color:var(--muted)"> / ${rooms.length}</span></b><span>🎁 Hampers given</span></div></div>
           ${tbl('By arrival day', L => L.map(g => g.stayIn || '').sort()[0] || '', dLbl2)}
           ${tbl('By building', L => L[0].roomWhere || 'Other', k => k)}` : '';
+        // hamper placement list: one line per room
+        const days = [...new Set(rooms.map(L => L.map(g => g.stayIn || '').sort()[0] || ''))].sort();
+        const HL = rooms.filter(L => (!hamDay || (L.map(g => g.stayIn || '').sort()[0] || '') === hamDay) && (!hamOnlyNo || !hasH(L)))
+          .sort((a, b) => String(a[0].roomWhere || '').localeCompare(String(b[0].roomWhere || '')) || String(a[0].room).localeCompare(String(b[0].room), undefined, { numeric: true }));
+        $('#ciHam').innerHTML = rooms.length ? `<div class="row between"><h3 style="margin:0">🎁 Hamper placement</h3><span class="small muted">${rH.length} of ${rooms.length} rooms given</span></div>
+          <div class="row" style="gap:10px"><select id="hamDay" style="width:auto"><option value="">All arrival days</option>${days.map(d => `<option value="${d}" ${d === hamDay ? 'selected' : ''}>${esc(dLbl2(d))}</option>`).join('')}</select>
+            <label class="row small" style="flex-wrap:nowrap"><input type="checkbox" id="hamNo" ${hamOnlyNo ? 'checked' : ''} style="width:18px;height:18px"> Only rooms without a hamper</label></div>
+          ${HL.length ? `<div class="rlist">${HL.map(L => { const h = L.map(g => CI[g.id]).find(c => c?.hamper), g = L[0];
+            return `<div class="rline ${h ? 'full' : ''}" style="grid-template-columns:62px 1fr auto"><span class="no">${esc(g.room)}</span>
+              <div style="min-width:0"><b>${L.map(x => esc(x.name)).join(', ')}</b><br><span class="small muted">${esc(g.roomWhere || '')}${g.stayIn ? ' · arrives ' + esc(dLbl2(g.stayIn)) : ''}${L.some(isIn) ? ' · checked in' : ''}${h ? ` · given ${clock(h.hamperAt)}${h.hamperBy ? ' by ' + esc(h.hamperBy) : ''}` : ''}</span></div>
+              ${h ? `<button class="btn ghost sm" data-hamoff="${esc(g.id)}">Undo</button>` : `<button class="btn sm" data-hamon="${esc(g.id)}">Given</button>`}</div>`; }).join('')}</div>`
+            : `<p class="muted">${hamOnlyNo ? 'Every room here has its hamper 🎉' : 'No rooms.'}</p>`}` : '';
+        if ($('#hamDay')) { $('#hamDay').onchange = () => { hamDay = $('#hamDay').value; drawCiSum(); }; $('#hamNo').onchange = () => { hamOnlyNo = $('#hamNo').checked; drawCiSum(); }; }
+        $$('[data-hamon]').forEach(b => b.onclick = () => { b.disabled = true; setHamper(CG.find(x => x.id === b.dataset.hamon), true); });
+        $$('[data-hamoff]').forEach(b => b.onclick = () => confirm('Mark the hamper as not given?') && setHamper(CG.find(x => x.id === b.dataset.hamoff), false));
       }
       function drawCi() {
         drawCiSum();
@@ -673,7 +698,7 @@ async function start() {
         const pend = CG.filter(g => !CI[g.id]?.in && (!$('#ciRoomOnly').checked || g.room)).sort((a, b) => String(a.room || '~').localeCompare(String(b.room || '~'), undefined, { numeric: true }) || a.name.localeCompare(b.name));
         const ppl = L => L.reduce((n, g) => n + (+g.people || 1), 0), allPend = CG.filter(g => !CI[g.id]?.in);
         $('#ciStats').innerHTML = `<div><b>${done.length}</b><span>Guests checked in · ${ppl(done)} people</span></div><div><b>${allPend.length}</b><span>Guests pending · ${ppl(allPend)} people</span></div><div><b>${done.reduce((n, g) => n + (+CI[g.id].keys || 0), 0)}</b><span>Keys handed out</span></div>`;
-        const row = (g, btn) => `<div class="item"><div class="row between" style="flex-wrap:nowrap"><div><b>${esc(g.name)}</b><p class="small">${esc(roomTxt(g))} · ${+g.people || 1} ${(+g.people || 1) === 1 ? 'person' : 'people'}${sideTxt(g) ? ' · ' + sideTxt(g) : ''}</p>${btn ? '' : `<p class="small muted">✓ ${clock(CI[g.id].at)} · ${CI[g.id].keys || 0} key${CI[g.id].keys === 1 ? '' : 's'} · ${esc(CI[g.id].byName || CI[g.id].by || '')}</p>`}</div>
+        const row = (g, btn) => `<div class="item"><div class="row between" style="flex-wrap:nowrap"><div><b>${esc(g.name)}</b><p class="small">${esc(roomTxt(g))} · ${+g.people || 1} ${(+g.people || 1) === 1 ? 'person' : 'people'}${sideTxt(g) ? ' · ' + sideTxt(g) : ''}</p>${g.room ? `<p class="small" style="margin:2px 0">${hamChip(g)}</p>` : ''}${btn ? '' : `<p class="small muted">✓ ${clock(CI[g.id].at)} · ${CI[g.id].keys || 0} key${CI[g.id].keys === 1 ? '' : 's'} · ${esc(CI[g.id].byName || CI[g.id].by || '')}</p>`}</div>
           <button class="btn ${btn ? '' : 'ghost'} sm" data-ciopen="${esc(g.id)}">${btn ? 'Check in' : 'Open'}</button></div></div>`;
         $('#ciPending').innerHTML = pend.length ? pend.map(g => row(g, true)).join('') : '<p class="muted">Everyone is checked in 🎉</p>';
         $('#ciDone').innerHTML = done.length ? done.map(g => row(g, false)).join('') : '<p class="muted">No one checked in yet.</p>';
@@ -724,6 +749,8 @@ async function start() {
           <div class="stats" style="margin:0"><div><b style="font-size:20px">${esc(g.room || '—')}</b><span>${esc(g.roomWhere || 'Room')}</span></div><div><b>${+g.people || 1}</b><span>People</span></div><div><b style="font-size:16px">${esc(sideTxt(g) || '—')}</b><span>Side</span></div></div>
           ${g.stayIn ? `<p class="small">Stay: ${esc(g.stayIn)} → ${esc(g.stayOut || '')}</p>` : ''}
           ${mates.length ? `<p class="small">Sharing the room with: <b>${mates.map(esc).join(', ')}</b></p>` : ''}
+          <div class="row between" style="background:var(--plum-soft);border-radius:10px;padding:8px 10px"><span class="small">${(h => h ? `🎁 <b>Hamper given</b> · ${clock(h.hamperAt)}${h.hamperBy ? ' by ' + esc(h.hamperBy) : ''}` : '🎁 Hamper: <b>not given yet</b>')(hamOf(g))}</span>
+            ${hamOf(g) ? '<button class="btn ghost sm" id="ciHamOff">Not given</button>' : '<button class="btn sm" id="ciHamOn">Hamper given</button>'}</div>
           ${c?.in ? `<p>✓ Checked in <b>${clock(c.at)}</b> by ${esc(c.byName || c.by || '')} · ${c.keys || 0} key${c.keys === 1 ? '' : 's'} given</p>
               <div class="row"><button class="btn ghost sm" id="ciUndo">Undo check-in</button><button class="btn ghost sm" id="ciClose">Close</button></div>`
             : `${(() => { const m = roomMates(g).filter(x => !CI[x.id]?.in); return m.length ? `<label class="row small" style="flex-wrap:nowrap;align-items:flex-start;gap:8px;background:var(--sage-soft);padding:8px 10px;border-radius:10px"><input type="checkbox" id="ciRoomAll" checked style="width:18px;height:18px;flex:none;margin-top:2px"><span>Also check in the other <b>${m.length}</b> in room ${esc(g.room)}: ${m.map(x => esc(x.name)).join(', ')}</span></label>` : ''; })()}
@@ -731,20 +758,22 @@ async function start() {
               <button class="btn" id="ciGo">Give keys &amp; check in</button><button class="btn ghost" id="ciClose">Close</button></div>
               ${g.room ? '' : '<p class="small err">No room allotted yet. You can still check them in.</p>'}`}`;
         $('#ciClose').onclick = () => { ciOpen = null; box.hidden = true; };
+        if ($('#ciHamOn')) $('#ciHamOn').onclick = () => { $('#ciHamOn').disabled = true; setHamper(g, true); };
+        if ($('#ciHamOff')) $('#ciHamOff').onclick = () => confirm('Mark the hamper as not given?') && setHamper(g, false);
         if ($('#ciGo')) $('#ciGo').onclick = async () => {
           $('#ciGo').disabled = true;
           // the whole room checks in together (keys are counted once, on this guest)
           const others = $('#ciRoomAll')?.checked ? roomMates(g).filter(x => !CI[x.id]?.in) : [];
           const base = { in: true, at: serverTimestamp(), by: u.email, byName: u.displayName || u.email, room: g.room || '' };
           try { const bt = writeBatch(db);
-            bt.set(doc(db, 'checkins', id), { ...base, keys: Math.max(0, +$('#ciKeys').value || 0), name: g.name, people: +g.people || 1 });
-            others.forEach(x => bt.set(doc(db, 'checkins', x.id), { ...base, keys: 0, name: x.name, people: +x.people || 1, withRoom: g.name }));
+            bt.set(doc(db, 'checkins', id), { ...base, keys: Math.max(0, +$('#ciKeys').value || 0), name: g.name, people: +g.people || 1 }, { merge: true });
+            others.forEach(x => bt.set(doc(db, 'checkins', x.id), { ...base, keys: 0, name: x.name, people: +x.people || 1, withRoom: g.name }, { merge: true }));
             await bt.commit();
             toast(others.length ? `Room ${g.room} checked in: ${[g, ...others].map(x => x.name).join(', ')}` : `${g.name} checked in`); } catch (e) { fail(e); $('#ciGo').disabled = false; }
         };
         if ($('#ciUndo')) $('#ciUndo').onclick = () => { if (!confirm(`Undo ${g.name}'s check-in?`)) return;
           const m = roomMates(g).filter(x => CI[x.id]?.in), all = m.length && confirm(`Also undo the check-in of the others in room ${g.room}?\n\n${m.map(x => x.name).join(', ')}\n\nOK = whole room · Cancel = only ${g.name}`);
-          const bt = writeBatch(db); [g, ...(all ? m : [])].forEach(x => bt.delete(doc(db, 'checkins', x.id)));
+          const bt = writeBatch(db); [g, ...(all ? m : [])].forEach(x => bt.set(doc(db, 'checkins', x.id), { in: false, keys: 0 }, { merge: true }));
           bt.commit().then(() => toast(all ? `Room ${g.room}: check-in undone` : 'Check-in undone')).catch(fail); };
         if (!quiet) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
