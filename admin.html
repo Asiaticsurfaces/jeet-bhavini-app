@@ -692,7 +692,29 @@ async function start() {
         $$('[data-hamon]').forEach(b => b.onclick = () => { b.disabled = true; setHamper(CG.find(x => x.id === b.dataset.hamon), true); });
         $$('[data-hamoff]').forEach(b => b.onclick = () => confirm('Mark the hamper as not given?') && setHamper(CG.find(x => x.id === b.dataset.hamoff), false));
       }
+      // Auto: anyone in a room where a guest is already checked in (same arrival day) gets checked in too.
+      // A guest whose check-in was undone on its own (in === false) is left alone.
+      const autoBusy = new Set();
+      function autoRoom() {
+        if (!CG.length) return;
+        const add = [];
+        for (const g of CG) { const c = CI[g.id]; if (!c?.in || !roomKey(g)) continue;
+          for (const x of roomMates(g)) { const cx = CI[x.id];
+            if (cx?.in || cx?.in === false || autoBusy.has(x.id) || add.some(a => a[0].id === x.id)) continue;
+            if ((x.stayIn || '') !== (g.stayIn || '') && x.stayIn && g.stayIn) continue;   // arrives another day
+            add.push([x, g, c]); } }
+        if (!add.length) return;
+        add.forEach(([x]) => autoBusy.add(x.id));
+        (async () => { try {
+          for (let i = 0; i < add.length; i += 400) { const bt = writeBatch(db);
+            add.slice(i, i + 400).forEach(([x, g, c]) => bt.set(doc(db, 'checkins', x.id), { in: true, at: c.at && c.at.toMillis ? c.at : serverTimestamp(), by: c.by || u.email, byName: c.byName || u.displayName || u.email,
+              keys: 0, room: x.room || '', name: x.name, people: +x.people || 1, withRoom: g.name, auto: true }, { merge: true }));
+            await bt.commit(); }
+          toast(`Auto checked in ${add.length} roommate${add.length === 1 ? '' : 's'} of guests already checked in`);
+        } catch (e) { add.forEach(([x]) => autoBusy.delete(x.id)); console.warn('auto check-in', e); } })();
+      }
       function drawCi() {
+        autoRoom();
         drawCiSum();
         const done = CG.filter(g => CI[g.id]?.in).sort((a, b) => ms(CI[b.id].at) - ms(CI[a.id].at));
         const pend = CG.filter(g => !CI[g.id]?.in && (!$('#ciRoomOnly').checked || g.room)).sort((a, b) => String(a.room || '~').localeCompare(String(b.room || '~'), undefined, { numeric: true }) || a.name.localeCompare(b.name));
